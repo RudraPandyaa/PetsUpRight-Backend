@@ -5,6 +5,8 @@ import {
     transformOrderLineAssetUrls,
 } from '@vendure/email-plugin';
 
+import { loadConfirmationInvoice } from '../invoice/invoice-attachment';
+
 export const storefrontOrderConfirmationHandler = orderConfirmationHandler
     .loadData(async ({ event, injector }) => {
         await injector.get(EntityHydrator).hydrate(event.ctx, event.order, {
@@ -20,13 +22,30 @@ export const storefrontOrderConfirmationHandler = orderConfirmationHandler
                 select: { id: true, user: { id: true, verified: true } },
             });
 
+        // The GST invoice travels with this (payment successful) email.
+        const invoice = await loadConfirmationInvoice(event.ctx, injector, event.order.id);
+
         return {
             shippingLines: shippingLinesWithMethod(event.order),
             showAccountTrackingNote: customer != null && customer.user?.verified !== true,
+            invoice,
         };
     })
+    .setAttachments(event =>
+        event.data.invoice
+            ? [
+                  {
+                      filename: event.data.invoice.fileName,
+                      content: Buffer.from(event.data.invoice.pdfBase64, 'base64'),
+                      contentType: 'application/pdf',
+                  },
+              ]
+            : [],
+    )
     .setTemplateVars(event => ({
         order: event.order,
         shippingLines: event.data.shippingLines,
         showAccountTrackingNote: event.data.showAccountTrackingNote,
+        invoiceNumber: event.data.invoice?.invoiceNumber ?? '',
+        invoiceDownloadUrl: event.data.invoice?.downloadUrl ?? '',
     }));

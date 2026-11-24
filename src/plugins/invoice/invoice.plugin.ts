@@ -23,6 +23,7 @@ import { InvoicePdfService } from './services/invoice-pdf.service';
 import { InvoiceSettingsService } from './services/invoice-settings.service';
 import { InvoiceService } from './services/invoice.service';
 import { InvoiceTrigger } from './types';
+import { hasSellerDetails, invoiceGoesWithConfirmation } from './invoice-attachment';
 
 /** Order states at which each setting issues the invoice (later states catch up missed ones). */
 const ISSUE_STATES: Record<Exclude<InvoiceTrigger, 'MANUAL'>, string[]> = {
@@ -101,7 +102,7 @@ export class InvoicePlugin implements OnApplicationBootstrap {
         if (!ISSUE_STATES[settings.issueOn].includes(event.toState)) return;
 
         // Don't send customers incomplete tax invoices.
-        if (!settings.sellerGstin || !settings.sellerAddress.trim()) {
+        if (!hasSellerDetails(settings)) {
             Logger.warn(
                 `Not issuing an invoice for order ${event.order.code}: fill in GSTIN and address in Settings > Invoice settings first`,
                 loggerCtx,
@@ -113,6 +114,18 @@ export class InvoicePlugin implements OnApplicationBootstrap {
         // Issue once. After a credit note, a new invoice is only issued by hand.
         if (invoices.some(invoice => invoice.type === 'INVOICE')) return;
 
-        await this.invoiceService.issueForOrder(event.ctx, event.order.id);
+        // The order confirmation (payment successful) email carries this invoice
+        // as an attachment, so don't send a second email for it.
+        const sentWithConfirmation =
+            invoiceGoesWithConfirmation(settings) &&
+            event.toState === 'PaymentSettled' &&
+            event.fromState !== 'Modifying' &&
+            Boolean(event.order.customer);
+
+        await this.invoiceService.issueForOrder(
+            event.ctx,
+            event.order.id,
+            sentWithConfirmation ? { sendEmail: false } : {},
+        );
     }
 }
