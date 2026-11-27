@@ -26,7 +26,8 @@ import { CloudinaryAssetStorageStrategy } from "./cloudinary/cloudinary-asset-st
 import { CmsPlugin } from "./plugins/cms/cms.plugin";
 import { razorpayPaymentHandler } from "./plugins/razorpay/razorpay-payment-handler";
 import { RazorpayPlugin } from "./plugins/razorpay/razorpay.plugin";
-import { json } from 'body-parser';
+import { IciciPaymentPlugin } from './plugins/icici-payment/icici-payment.plugin';
+import { json, urlencoded } from 'body-parser';
 import { shopApiCachePlugin } from './plugins/shop-api-cache/shop-api-cache';
 const IS_DEV = process.env.APP_ENV === "dev";
 const IS_POSTGRES = /^postgres(ql)?:\/\//i.test(process.env.DATABASE_URL ?? "");
@@ -86,6 +87,11 @@ export const config: VendureConfig = {
         {
             handler: json({ limit: '10mb' }),
             route: '/admin-api',
+            beforeListen: true,
+        },
+        {
+            handler: urlencoded({ extended: false, limit: '32kb' }),
+            route: '/payments',
             beforeListen: true,
         },
     ],
@@ -611,6 +617,17 @@ export const config: VendureConfig = {
       imageConcurrency: Number(process.env.IMPORT_IMAGE_CONCURRENCY) || undefined,
     }),
     RazorpayPlugin,
+    IciciPaymentPlugin.init({
+      enabled: process.env.ICICI_PAYMENT_ENABLED === 'true',
+      environment: process.env.ICICI_ENVIRONMENT ?? '',
+      merchantId: process.env.ICICI_MERCHANT_ID ?? '',
+      aggregatorId: process.env.ICICI_AGGREGATOR_ID ?? '',
+      secretKey: process.env.ICICI_SECRET_KEY ?? '',
+      saleUrl: process.env.ICICI_SALE_URL ?? '',
+      commandUrl: process.env.ICICI_COMMAND_URL ?? '',
+      callbackUrl: process.env.ICICI_CALLBACK_URL ?? '',
+      returnUrl: process.env.ICICI_RETURN_URL ?? '',
+    }),
     HealthPlugin,
     ProductReviewPlugin,
     DeliveryPincodePlugin,
