@@ -3,6 +3,7 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from 'typeorm';
 import { IciciStatus } from '../icici-payment.types';
 
 @Entity()
+@Index(['environment', 'merchantId', 'aggregatorId', 'manualReview', 'status', 'updatedAt'])
 export class IciciTransaction extends VendureEntity {
     constructor(input?: DeepPartial<IciciTransaction>) {
         super(input);
@@ -16,14 +17,26 @@ export class IciciTransaction extends VendureEntity {
     @EntityId()
     orderId!: ID;
 
-    @Column()
+    @Column({ type: 'varchar' })
     orderCode!: string;
 
-    @Column()
+    @Column({ type: 'varchar' })
     channelToken!: string;
 
+    @Column({ type: 'varchar', length: 16, nullable: true })
+    environment!: string | null;
+
+    @Column({ type: 'varchar', length: 255, nullable: true })
+    merchantId!: string | null;
+
+    @Column({ type: 'varchar', length: 255, nullable: true })
+    aggregatorId!: string | null;
+
+    @Column({ type: 'boolean', default: false })
+    manualReview!: boolean;
+
     @Index({ unique: true })
-    @Column({ length: 20 })
+    @Column({ type: 'varchar', length: 20 })
     reference!: string;
 
     @Column({ type: 'int' })

@@ -8,8 +8,8 @@ export class IciciPaymentController {
     @Post('webhook')
     @HttpCode(200)
     async webhook(@Body() body: unknown) {
-        const { status } = await this.service.notify(body);
-        if (status === 'PENDING' || status === 'CREATED' || status === 'INITIATED') {
+        const { status, manualReview } = await this.service.notify(body);
+        if (!manualReview && (status === 'PENDING' || status === 'CREATED' || status === 'INITIATED')) {
             throw new ServiceUnavailableException('Payment confirmation is pending');
         }
     }

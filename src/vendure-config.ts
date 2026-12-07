@@ -627,6 +627,7 @@ export const config: VendureConfig = {
       commandUrl: process.env.ICICI_COMMAND_URL ?? '',
       callbackUrl: process.env.ICICI_CALLBACK_URL ?? '',
       returnUrl: process.env.ICICI_RETURN_URL ?? '',
+      confirmedNotFoundCodes: process.env.ICICI_CONFIRMED_NOT_FOUND_CODES?.split(',').map(code => code.trim()),
     }),
     HealthPlugin,
     ProductReviewPlugin,

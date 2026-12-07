@@ -11,6 +11,7 @@ export interface IciciOptions {
     commandUrl: string;
     callbackUrl: string;
     returnUrl: string;
+    confirmedNotFoundCodes?: string[];
 }
 
 export type IciciStatus = 'CREATED' | 'INITIATED' | 'PENDING' | 'SUCCESS' | 'FAILED' | 'EXPIRED';

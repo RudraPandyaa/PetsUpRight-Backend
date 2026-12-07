@@ -13,6 +13,8 @@ const shopSchema = gql`
         merchantTransactionId: String!
         status: IciciPaymentStatus!
         paymentUrl: String
+        initiationIncomplete: Boolean!
+        manualReview: Boolean!
     }
     extend type Mutation { initiateIciciPayment: IciciPaymentResult! }
     extend type Query {
