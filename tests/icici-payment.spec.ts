@@ -28,7 +28,8 @@ function hosted(request: IciciFields) {
     };
 }
 
-function setup(existing: Partial<IciciTransaction>[] = [], state = 'ArrangingPayment', config = options) {
+function setup(existing: Partial<IciciTransaction>[] = [], state = 'ArrangingPayment', config = options,
+    createdAt = () => new Date()) {
     const order = {
         id: 7, code: 'mock-order', totalWithTax: 12300, currencyCode: 'INR', state,
         customer: { emailAddress: 'mock@example.test', phoneNumber: '9000000000' }, shippingLines: [{}],
@@ -43,7 +44,10 @@ function setup(existing: Partial<IciciTransaction>[] = [], state = 'ArrangingPay
             const actual = row[key as keyof IciciTransaction];
             if (value?.type === 'in') return value.value.includes(actual);
             if (value?.type === 'isNull') return actual === null;
-            if (value?.type === 'lessThanOrEqual') return actual instanceof Date && actual <= value.value;
+            if (value?.type === 'raw') {
+                assert.match(value.getSql('createdAt'), /createdAt <= LOCALTIMESTAMP - INTERVAL '30 minutes'/);
+                return actual instanceof Date && actual.getTime() <= Date.now() - 30 * 60_000;
+            }
             return actual === value;
         });
     const repo = {
@@ -52,6 +56,7 @@ function setup(existing: Partial<IciciTransaction>[] = [], state = 'ArrangingPay
         findOne: async ({ where }: { where: Record<string, unknown> }) =>
             rows.findLast(row => matches(row, where)) ?? null,
         findOneBy: async (where: Record<string, unknown>) => rows.find(row => matches(row, where)) ?? null,
+        existsBy: async (where: Record<string, unknown>) => rows.some(row => matches(row, where)),
         findOneByOrFail: async ({ id }: { id: number }) => {
             const row = rows.find(candidate => candidate.id === id);
             assert.ok(row);
@@ -60,7 +65,7 @@ function setup(existing: Partial<IciciTransaction>[] = [], state = 'ArrangingPay
         create: (row: Partial<IciciTransaction>) => row,
         save: async (row: Partial<IciciTransaction>) => {
             const created = Object.assign(new IciciTransaction(), {
-                id: rows.length + 1, createdAt: new Date(), paymentUrl: null, vendurePaymentId: null, manualReview: false, ...row,
+                id: rows.length + 1, createdAt: createdAt(), paymentUrl: null, vendurePaymentId: null, manualReview: false, ...row,
             });
             rows.push(created);
             return created;
@@ -76,7 +81,7 @@ function setup(existing: Partial<IciciTransaction>[] = [], state = 'ArrangingPay
     const getRepository = (_ctx: unknown, entity: unknown) => entity === Order ? { findOne: async () => order }
         : entity === Payment ? { findOneBy: async () => settled, findOneByOrFail: async () => settled } : repo;
     const connection = {
-        getRepository, rawConnection: { getRepository: () => repo },
+        getRepository, rawConnection: { options: { type: 'postgres' }, getRepository: () => repo },
         withTransaction: (_ctx: unknown, perform: (tx: RequestContext) => Promise<unknown>) => {
             const next = lock.then(() => perform(ctx));
             lock = next.then(() => {}, () => {});
@@ -110,6 +115,19 @@ test('opens hosted checkout on a signed production Sale response', async t => {
     assert.equal(rows[0].environment, 'production');
 });
 
+test('signs the current IST timestamp and omits an optional name that violates the Sale format', async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-07T13:11:14Z') });
+    const { service, order } = setup([], 'ArrangingPayment', options, () => new Date('2026-12-07T07:41:14Z'));
+    Object.assign(order.customer!, { firstName: 'Example', lastName: "O'Name" });
+    const request = t.mock.method(globalThis, 'fetch', async (_url: URL, init: RequestInit) =>
+        Response.json(signed(hosted(JSON.parse(String(init.body))))));
+    assert.equal((await service.initiate(ctx, order)).status, 'INITIATED');
+    const body = JSON.parse(String(request.mock.calls[0].arguments[1].body));
+    assert.equal(body.txnDate, '20261207184114');
+    assert.equal('customerName' in body, false);
+    assert.equal(body.secureHash, secureHash(body, options.secretKey));
+});
+
 test('preserves the UAT Sale endpoint and hosted redirect', async t => {
     const { service, order, rows } = setup([], 'ArrangingPayment', { ...options, environment: 'uat' });
     const base = 'https://pgpayuat.icicibank.com/tsp/pg/api/v2/';
@@ -121,7 +139,7 @@ test('preserves the UAT Sale endpoint and hosted redirect', async t => {
     assert.equal(rows[0].environment, 'uat');
 });
 
-for (const scenario of ['rejection', 'invalid signature', 'missing URL', 'timeout']) {
+for (const scenario of ['rejection', 'unsigned rejection', 'invalid signature', 'missing URL', 'timeout']) {
     test(`keeps ${scenario} pending without exposing a hosted URL`, async t => {
         const { service, order } = setup();
         t.mock.method(globalThis, 'fetch', async (_url: URL, init: RequestInit) => {
@@ -129,6 +147,7 @@ for (const scenario of ['rejection', 'invalid signature', 'missing URL', 'timeou
             if (scenario === 'timeout') throw new DOMException('mock timeout', 'TimeoutError');
             if (scenario === 'invalid signature') return Response.json({ ...response, secureHash: '0'.repeat(64) });
             if (scenario === 'rejection') return Response.json(signed({ ...response, responseCode: 'P1006' }));
+            if (scenario === 'unsigned rejection') return Response.json({ responseCode: 'P1006' });
             return Response.json(signed({ ...response, redirectURI: '' }));
         });
         const payment = await service.initiate(ctx, order);
@@ -137,6 +156,21 @@ for (const scenario of ['rejection', 'invalid signature', 'missing URL', 'timeou
         assert.equal(payment.initiationIncomplete, true);
     });
 }
+
+test('signed P0030 awaiting user action blocks another Sale for the same order', async t => {
+    const { service, order, rows } = setup([{}]);
+    const fetch = t.mock.method(globalThis, 'fetch', async (_url: URL, init: RequestInit) => {
+        const request = JSON.parse(String(init.body));
+        return Response.json(signed({
+            merchantId: options.merchantId, merchantTxnNo: request.originalTxnNo, responseCode: 'P0030',
+        }));
+    });
+    assert.equal((await service.initiate(ctx, order)).status, 'PENDING');
+    assert.equal(rows.length, 1);
+    assert.equal(fetch.mock.callCount(), 1);
+    const request = JSON.parse(String(fetch.mock.calls[0].arguments[1].body));
+    assert.equal(request.transactionType, 'STATUS');
+});
 
 test('uses a fresh reference only after an aged attempt is explicitly confirmed absent', async t => {
     const { service, order, rows } = setup([{}]);
@@ -170,11 +204,17 @@ test('an unbound not-found response does not permit another Sale', async t => {
 
 test('concurrent checkout calls reserve a single Sale', async t => {
     const { service, order, rows } = setup();
-    const fetch = t.mock.method(globalThis, 'fetch', async (_url: URL, init: RequestInit) =>
-        Response.json(signed(hosted(JSON.parse(String(init.body))))));
+    const fetch = t.mock.method(globalThis, 'fetch', async (_url: URL, init: RequestInit) => {
+        const request = JSON.parse(String(init.body));
+        if (request.transactionType === 'SALE') return Response.json(signed(hosted(request)));
+        return Response.json(signed({
+            merchantId: options.merchantId, merchantTxnNo: request.originalTxnNo, responseCode: 'P0030',
+        }));
+    });
     const payments = await Promise.all([service.initiate(ctx, order), service.initiate(ctx, order)]);
     assert.equal(rows.length, 1);
-    assert.equal(fetch.mock.callCount(), 1);
+    const sales = fetch.mock.calls.filter(call => JSON.parse(String(call.arguments[1].body)).transactionType === 'SALE');
+    assert.equal(sales.length, 1);
     assert.equal(payments[0].merchantTransactionId, payments[1].merchantTransactionId);
 });
 

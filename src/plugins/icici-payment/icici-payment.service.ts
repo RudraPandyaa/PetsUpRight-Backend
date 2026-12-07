@@ -5,7 +5,7 @@ import {
     Order, OrderService, Payment, PaymentMethodService, RequestContext, RequestContextService,
     TransactionalConnection, isGraphQlErrorResult,
 } from '@vendure/core';
-import { In, IsNull, LessThanOrEqual } from 'typeorm';
+import { In, IsNull, Raw } from 'typeorm';
 import { IciciTransaction } from './entities/icici-transaction.entity';
 import { secureHash, transactionReference, verifiedHash, verifiedStatusHash } from './icici-payment.crypto';
 import { ICICI_METHOD, ICICI_OPTIONS, IciciFields, IciciOptions, IciciStatus } from './icici-payment.types';
@@ -16,7 +16,7 @@ const successCodes = ['0', '00', '000', '0000'];
 const notFoundCodes = ['P0039', 'P1100'];
 const rejectedSaleCodes = ['01', '07', 'P1005', 'P1006', 'P1008', 'P1011', 'P1012', 'A1011'];
 const expiryCodes = ['P0031', 'P9505'];
-const linkLifetime = 30 * 60_000;
+const linkLifetimeMinutes = 30;
 const hosts = {
     uat: ['pgpayuat.icicibank.com', 'pgpayuat.icici.bank.in'],
     production: ['pgpay.icicibank.com', 'pgpay.icici.bank.in'],
@@ -48,6 +48,7 @@ export class IciciPaymentService {
         const amount = order.totalWithTax;
         const email = order.customer?.emailAddress;
         const phone = order.shippingAddress?.phoneNumber || order.customer?.phoneNumber || '';
+        const customerName = [order.customer?.firstName, order.customer?.lastName].filter(Boolean).join(' ').trim();
         if (order.currencyCode !== 'INR' || !Number.isSafeInteger(amount) || amount <= 0 ||
             amount > 999999999 || !email || email.length > 48 || !/^\d{10,13}$/.test(phone) ||
             !order.shippingLines.length) {
@@ -93,13 +94,14 @@ export class IciciPaymentService {
         this.diagnostic(sale.reference, config.sale, 'SALE', reservation.created ? 'attempt_created' : 'attempt_reused');
         if (!reservation.created) {
             if (sale.status === 'SUCCESS') return this.result(sale);
+            const aged = await repo.existsBy({ id: sale.id, createdAt: this.agedAttempt() });
             const validLink = this.hostedUrl(sale.paymentUrl, config.bankHosts)?.searchParams.get('tranCtx') &&
-                Date.now() - sale.createdAt.getTime() < linkLifetime;
+                !aged;
             if (sale.paymentUrl && !validLink) {
                 await repo.update({ id: sale.id, paymentUrl: sale.paymentUrl }, { paymentUrl: null });
             }
             // A concurrent Sale may still be in flight. Its owner records the outcome.
-            if (sale.status === 'CREATED' && Date.now() - sale.createdAt.getTime() < linkLifetime) {
+            if (sale.status === 'CREATED' && !aged) {
                 return this.result(sale);
             }
             let updated: IciciTransaction;
@@ -115,7 +117,9 @@ export class IciciPaymentService {
         }
 
         try {
-            const date = new Date(sale.createdAt.getTime() + 330 * 60_000).toISOString().slice(0, 19).replace(/\D/g, '');
+            // Format the instant of the request in IST. Database timestamps without
+            // time zones can be interpreted in the Node process's local time zone.
+            const date = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 19).replace(/\D/g, '');
             const response = await this.request(config.sale, {
                 ...this.merchantFields(),
                 merchantTxnNo: sale.reference,
@@ -126,7 +130,7 @@ export class IciciPaymentService {
                 txnDate: date,
                 customerEmailID: email,
                 customerMobileNo: phone,
-                customerName: [order.customer?.firstName, order.customer?.lastName].filter(Boolean).join(' ').slice(0, 45),
+                ...(/^[a-zA-Z0-9]{1,45}$/.test(customerName) && { customerName }),
                 returnURL: config.callback.href,
             }, sale.reference);
             if (!this.matchesMerchant(response) || response.merchantTxnNo !== sale.reference) {
@@ -217,7 +221,7 @@ export class IciciPaymentService {
         const sales = await repo.find({
             where: [
                 { ...unsettled, status: In(['INITIATED', 'PENDING', 'SUCCESS'] satisfies IciciStatus[]) },
-                { ...unsettled, status: 'CREATED', createdAt: LessThanOrEqual(new Date(Date.now() - linkLifetime)) },
+                { ...unsettled, status: 'CREATED', createdAt: this.agedAttempt() },
             ],
             order: { updatedAt: 'ASC' }, take: 5,
         });
@@ -235,11 +239,19 @@ export class IciciPaymentService {
         return this.settlements.get(ctx);
     }
 
+    private agedAttempt() {
+        const cutoff = this.connection.rawConnection.options.type === 'postgres'
+            ? `LOCALTIMESTAMP - INTERVAL '${linkLifetimeMinutes} minutes'`
+            : `CURRENT_TIMESTAMP - INTERVAL ${linkLifetimeMinutes} MINUTE`;
+        return Raw(column => `${column} <= ${cutoff}`);
+    }
+
     private async refresh(ctx: RequestContext, sale: IciciTransaction) {
         const config = this.config();
         this.requireScope(sale);
-        if (sale.status === 'SUCCESS' || sale.manualReview ||
-            (sale.status === 'CREATED' && Date.now() - sale.createdAt.getTime() < linkLifetime)) return sale;
+        if (sale.status === 'SUCCESS' || sale.manualReview) return sale;
+        const repo = this.connection.getRepository(ctx, IciciTransaction);
+        if (sale.status === 'CREATED' && !await repo.existsBy({ id: sale.id, createdAt: this.agedAttempt() })) return sale;
         const requestReference = transactionReference();
         const response = await this.request(config.command, {
             ...this.merchantFields(),
@@ -275,8 +287,8 @@ export class IciciPaymentService {
             status = 'SUCCESS';
             gatewayId = response.txnID;
         } else if (this.options.confirmedNotFoundCodes?.includes(requestCode) && notFound &&
-            Date.now() - sale.createdAt.getTime() >= linkLifetime &&
-            explicitlyIdentifiesSale && !sale.paymentUrl) {
+            explicitlyIdentifiesSale && !sale.paymentUrl &&
+            await repo.existsBy({ id: sale.id, createdAt: this.agedAttempt() })) {
             // A signed error must identify this specific original sale. An omitted reference is inconclusive.
             status = 'EXPIRED';
         } else if (expiryCodes.includes(outcome) && (requestSucceeded || explicitlyIdentifiesSale)) {
@@ -288,7 +300,6 @@ export class IciciPaymentService {
         if (!requestSucceeded || response.txnStatus === 'REJ') {
             this.diagnostic(sale.reference, config.command, 'STATUS', 'gateway_status_not_successful', response);
         }
-        const repo = this.connection.getRepository(ctx, IciciTransaction);
         await repo.update({ id: sale.id, status: In(openStatuses), ...this.scope() }, {
             status,
             ...(gatewayId && { gatewayId }),
@@ -438,6 +449,8 @@ export class IciciPaymentService {
         const responseDescription = responseCode === 'R1000' || successCodes.includes(responseCode ?? '') ? 'Request accepted'
             : notFoundCodes.includes(responseCode ?? '') ? 'Transaction not found'
             : expiryCodes.includes(responseCode ?? '') ? 'Transaction expired'
+            : responseCode === 'P1006' ? 'Request validation error'
+            : responseCode === 'P0030' ? 'Awaiting user action'
             : rejectedSaleCodes.includes(responseCode ?? '') ? 'Sale rejected' : undefined;
         let redirectHostname: string | undefined;
         if (typeof fields?.redirectURI === 'string') {
@@ -482,6 +495,10 @@ export class IciciPaymentService {
                 throw new Error('Invalid gateway response body');
             }
             result = body as IciciFields;
+            if (result.secureHash == null || result.secureHash === '') {
+                stage = 'missing_response_signature';
+                throw new Error('Gateway response is unsigned');
+            }
             stage = 'invalid_signature';
             const verify = fields.transactionType === 'STATUS' ? verifiedStatusHash : verifiedHash;
             if (!verify(result, this.options.secretKey)) {
@@ -492,7 +509,7 @@ export class IciciPaymentService {
         } catch (error) {
             if (stage === 'network_error' && error instanceof Error && error.name === 'TimeoutError') stage = 'network_timeout';
             this.diagnostic(reference, url, fields.transactionType, stage, result, httpStatus,
-                stage === 'invalid_signature' ? false : undefined);
+                stage === 'invalid_signature' || stage === 'missing_response_signature' ? false : undefined);
             throw new BadGatewayException('ICICI payment verification is temporarily unavailable');
         }
     }
