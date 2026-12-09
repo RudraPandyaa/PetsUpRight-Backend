@@ -16,7 +16,7 @@ const successCodes = ['0', '00', '000', '0000'];
 const notFoundCodes = ['P0039', 'P1100'];
 const rejectedSaleCodes = ['01', '07', 'P1005', 'P1006', 'P1008', 'P1011', 'P1012', 'A1011'];
 const expiryCodes = ['P0031', 'P9505'];
-const linkLifetimeMinutes = 30;
+const inFlightWindowMinutes = 30;
 const hosts = {
     uat: ['pgpayuat.icicibank.com', 'pgpayuat.icici.bank.in'],
     production: ['pgpay.icicibank.com', 'pgpay.icici.bank.in'],
@@ -100,14 +100,12 @@ export class IciciPaymentService {
         this.diagnostic(sale.reference, config.sale, 'SALE', reservation.created ? 'attempt_created' : 'attempt_reused');
         if (!reservation.created) {
             if (sale.status === 'SUCCESS') return this.result(sale);
-            const aged = await repo.existsBy({ id: sale.id, createdAt: this.agedAttempt() });
-            const validLink = this.hostedUrl(sale.paymentUrl, config.bankHosts)?.searchParams.get('tranCtx') &&
-                !aged;
-            if (sale.paymentUrl && !validLink) {
+            const existingLink = this.hostedUrl(sale.paymentUrl, config.bankHosts);
+            if (sale.paymentUrl && !this.validTransactionContext(existingLink?.searchParams.get('tranCtx'))) {
                 await repo.update({ id: sale.id, paymentUrl: sale.paymentUrl }, { paymentUrl: null });
             }
             // A concurrent Sale may still be in flight. Its owner records the outcome.
-            if (sale.status === 'CREATED' && !aged) {
+            if (sale.status === 'CREATED' && !await repo.existsBy({ id: sale.id, createdAt: this.agedAttempt() })) {
                 return this.result(sale);
             }
             let updated: IciciTransaction;
@@ -116,10 +114,13 @@ export class IciciPaymentService {
             } catch {
                 return this.result(await repo.findOneByOrFail({ id: sale.id }));
             }
-            if (allowReplacement && !validLink && ['FAILED', 'EXPIRED'].includes(updated.status)) {
+            if (allowReplacement && ['FAILED', 'EXPIRED'].includes(updated.status)) {
                 return this.initiateAttempt(ctx, order, false);
             }
-            return this.result(updated, updated.paymentUrl);
+            // A local clock cannot expire a hosted session. Use the bank's verified STATUS outcome.
+            const refreshedLink = this.hostedUrl(updated.paymentUrl, config.bankHosts);
+            return this.result(updated,
+                this.validTransactionContext(refreshedLink?.searchParams.get('tranCtx')) ? refreshedLink?.href : null);
         }
 
         try {
@@ -155,16 +156,20 @@ export class IciciPaymentService {
                 return this.result(await repo.findOneByOrFail({ id: sale.id }), null, true);
             }
             const redirect = this.hostedUrl(response.redirectURI, config.bankHosts);
+            const context = response.tranCtx;
             const hostedFailure = !redirect ? 'invalid_redirect_uri'
-                : typeof response.tranCtx !== 'string' || !response.tranCtx ? 'missing_transaction_context'
+                : !this.validTransactionContext(context) ? 'missing_or_invalid_transaction_context'
                 : response.showOTPCapturePage !== 'N' ? 'unexpected_otp_capture_mode' : undefined;
-            if (!redirect || hostedFailure) {
+            if (!redirect || !this.validTransactionContext(context) || hostedFailure) {
                 this.diagnostic(sale.reference, config.sale, 'SALE', hostedFailure ?? 'invalid_redirect_uri', response);
                 throw new BadGatewayException('ICICI did not return a valid hosted checkout URL');
             }
-            redirect.searchParams.set('tranCtx', String(response.tranCtx));
+            redirect.searchParams.set('tranCtx', context);
             await repo.update({ id: sale.id, status: In(openStatuses) }, { status: 'INITIATED', paymentUrl: redirect.href });
             const updated = await repo.findOneByOrFail({ id: sale.id });
+            if (updated.paymentUrl === redirect.href) {
+                this.diagnostic(sale.reference, config.sale, 'SALE', 'hosted_checkout_ready');
+            }
             return this.result(updated, updated.paymentUrl);
         } catch {
             this.logger.warn('ICICI initiation result is uncertain for transaction ' + sale.id);
@@ -253,8 +258,8 @@ export class IciciPaymentService {
 
     private agedAttempt() {
         const cutoff = this.connection.rawConnection.options.type === 'postgres'
-            ? `LOCALTIMESTAMP - INTERVAL '${linkLifetimeMinutes} minutes'`
-            : `CURRENT_TIMESTAMP - INTERVAL ${linkLifetimeMinutes} MINUTE`;
+            ? `LOCALTIMESTAMP - INTERVAL '${inFlightWindowMinutes} minutes'`
+            : `CURRENT_TIMESTAMP - INTERVAL ${inFlightWindowMinutes} MINUTE`;
         return Raw(column => `${column} <= ${cutoff}`);
     }
 
@@ -424,11 +429,15 @@ export class IciciPaymentService {
         if (typeof value !== 'string') return undefined;
         try {
             const url = this.httpsUrl(value);
-            if (allowedHosts.includes(url.hostname) && url.pathname.endsWith('/authRedirect')) return url;
+            if (allowedHosts.includes(url.hostname) && url.pathname.endsWith('/authRedirect') && !url.hash) return url;
         } catch {
             return undefined;
         }
         return undefined;
+    }
+
+    private validTransactionContext(value: unknown): value is string {
+        return typeof value === 'string' && value.trim().length > 0;
     }
 
     private config() {
@@ -438,13 +447,16 @@ export class IciciPaymentService {
             throw new ServiceUnavailableException('ICICI merchant configuration is incomplete');
         }
         const bankHosts = hosts[environment];
-        const base = 'https://' + bankHosts[0] + (environment === 'uat' ? '/tsp' : '') + '/pg/api';
+        const apiPath = (environment === 'uat' ? '/tsp' : '') + '/pg/api';
+        const base = 'https://' + bankHosts[0] + apiPath;
         try {
             const sale = this.httpsUrl(this.options.saleUrl || base + '/v2/initiateSale');
             const command = this.httpsUrl(this.options.commandUrl || base + '/command');
             const callback = this.httpsUrl(this.options.callbackUrl);
             this.httpsUrl(this.options.returnUrl);
-            if (![sale, command].every(url => bankHosts.includes(url.hostname)) || callback.href.length > 128) {
+            if (![sale, command].every(url => bankHosts.includes(url.hostname) && !url.hash) ||
+                sale.pathname !== apiPath + '/v2/initiateSale' || command.pathname !== apiPath + '/command' ||
+                callback.href.length > 128) {
                 throw new Error('Invalid ICICI URL');
             }
             command.searchParams.set('reqType', 'JSON');
@@ -483,8 +495,11 @@ export class IciciPaymentService {
             showOTPCapturePage: fields?.showOTPCapturePage === 'Y' || fields?.showOTPCapturePage === 'N'
                 ? fields.showOTPCapturePage : fields?.showOTPCapturePage == null ? undefined : '[unexpected value]',
         });
-        if (['attempt_created', 'attempt_reused', 'response_verified'].includes(stage)) this.logger.log(message);
-        else this.logger.warn(message);
+        if (['attempt_created', 'attempt_reused', 'response_verified', 'hosted_checkout_ready'].includes(stage)) {
+            this.logger.log(message);
+        } else {
+            this.logger.warn(message);
+        }
     }
 
     private async request(url: URL, fields: IciciFields, reference: string): Promise<IciciFields> {

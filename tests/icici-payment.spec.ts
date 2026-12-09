@@ -201,7 +201,7 @@ test('preserves the UAT Sale endpoint and hosted redirect', async t => {
     assert.equal(rows[0].environment, 'uat');
 });
 
-for (const scenario of ['rejection', 'unsigned rejection', 'invalid signature', 'missing URL', 'timeout']) {
+for (const scenario of ['rejection', 'unsigned rejection', 'invalid signature', 'missing URL', 'blank transaction context', 'timeout']) {
     test(`keeps ${scenario} pending without exposing a hosted URL`, async t => {
         const { service, order } = setup();
         t.mock.method(globalThis, 'fetch', async (_url: URL, init: RequestInit) => {
@@ -210,6 +210,7 @@ for (const scenario of ['rejection', 'unsigned rejection', 'invalid signature', 
             if (scenario === 'invalid signature') return Response.json({ ...response, secureHash: '0'.repeat(64) });
             if (scenario === 'rejection') return Response.json(signed({ ...response, responseCode: 'P1006' }));
             if (scenario === 'unsigned rejection') return Response.json({ responseCode: 'P1006' });
+            if (scenario === 'blank transaction context') return Response.json(signed({ ...response, tranCtx: '  ' }));
             return Response.json(signed({ ...response, redirectURI: '' }));
         });
         const payment = await service.initiate(ctx, order);
@@ -233,6 +234,22 @@ test('signed P0030 awaiting user action blocks another Sale for the same order',
     assert.equal(fetch.mock.callCount(), 1);
     const request = JSON.parse(String(fetch.mock.calls[0].arguments[1].body));
     assert.equal(request.transactionType, 'STATUS');
+});
+
+test('reuses an older hosted link while verified STATUS is awaiting user action', async t => {
+    const paymentUrl = 'https://pgpay.icicibank.com/pg/api/v2/authRedirect?tranCtx=test-token';
+    const { service, order, rows } = setup([{ paymentUrl }]);
+    const fetch = t.mock.method(globalThis, 'fetch', async (_url: URL, init: RequestInit) => {
+        const request = JSON.parse(String(init.body));
+        assert.equal(request.transactionType, 'STATUS');
+        return Response.json(signed({
+            merchantId: options.merchantId, merchantTxnNo: request.originalTxnNo, responseCode: 'P0030',
+        }));
+    });
+    assert.equal((await service.initiate(ctx, order)).paymentUrl, paymentUrl);
+    assert.equal(rows[0].paymentUrl, paymentUrl);
+    assert.equal(rows.length, 1);
+    assert.equal(fetch.mock.callCount(), 1);
 });
 
 test('uses a fresh reference only after an aged attempt is explicitly confirmed absent', async t => {
