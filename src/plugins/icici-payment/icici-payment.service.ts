@@ -157,9 +157,10 @@ export class IciciPaymentService {
             }
             const redirect = this.hostedUrl(response.redirectURI, config.bankHosts);
             const context = response.tranCtx;
+            const otpCaptureMode = response.showOTPCapturePage;
             const hostedFailure = !redirect ? 'invalid_redirect_uri'
                 : !this.validTransactionContext(context) ? 'missing_or_invalid_transaction_context'
-                : response.showOTPCapturePage !== 'N' ? 'unexpected_otp_capture_mode' : undefined;
+                : otpCaptureMode !== undefined && otpCaptureMode !== 'N' ? 'unexpected_otp_capture_mode' : undefined;
             if (!redirect || !this.validTransactionContext(context) || hostedFailure) {
                 this.diagnostic(sale.reference, config.sale, 'SALE', hostedFailure ?? 'invalid_redirect_uri', response);
                 throw new BadGatewayException('ICICI did not return a valid hosted checkout URL');

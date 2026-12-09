@@ -165,6 +165,23 @@ test('opens hosted checkout on a signed production Sale response', async t => {
     assert.equal(rows[0].environment, 'production');
 });
 
+test('opens hosted checkout when the signed Sale response omits the OTP flag', async t => {
+    const { service, order } = setup();
+    t.mock.method(globalThis, 'fetch', async (_url: URL, init: RequestInit) => {
+        const { showOTPCapturePage, ...response } = hosted(JSON.parse(String(init.body)));
+        return Response.json(signed({
+            ...response,
+            redirectURI: response.redirectURI + '?language=en',
+            tranCtx: 'mock+context/=',
+        }));
+    });
+    const payment = await service.initiate(ctx, order);
+    assert.equal(payment.status, 'INITIATED');
+    const redirect = new URL(payment.paymentUrl!);
+    assert.equal(redirect.searchParams.get('language'), 'en');
+    assert.equal(redirect.searchParams.get('tranCtx'), 'mock+context/=');
+});
+
 test('invalid customer information stops before Sale reservation or network calls', async t => {
     const { service, order, rows } = setup();
     const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected gateway request'); });
@@ -201,7 +218,7 @@ test('preserves the UAT Sale endpoint and hosted redirect', async t => {
     assert.equal(rows[0].environment, 'uat');
 });
 
-for (const scenario of ['rejection', 'unsigned rejection', 'invalid signature', 'missing URL', 'blank transaction context', 'timeout']) {
+for (const scenario of ['rejection', 'unsigned rejection', 'invalid signature', 'missing URL', 'blank transaction context', 'OTP capture required', 'timeout']) {
     test(`keeps ${scenario} pending without exposing a hosted URL`, async t => {
         const { service, order } = setup();
         t.mock.method(globalThis, 'fetch', async (_url: URL, init: RequestInit) => {
@@ -211,6 +228,7 @@ for (const scenario of ['rejection', 'unsigned rejection', 'invalid signature', 
             if (scenario === 'rejection') return Response.json(signed({ ...response, responseCode: 'P1006' }));
             if (scenario === 'unsigned rejection') return Response.json({ responseCode: 'P1006' });
             if (scenario === 'blank transaction context') return Response.json(signed({ ...response, tranCtx: '  ' }));
+            if (scenario === 'OTP capture required') return Response.json(signed({ ...response, showOTPCapturePage: 'Y' }));
             return Response.json(signed({ ...response, redirectURI: '' }));
         });
         const payment = await service.initiate(ctx, order);
