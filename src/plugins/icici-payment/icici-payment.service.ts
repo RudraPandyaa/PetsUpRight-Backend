@@ -48,7 +48,8 @@ export class IciciPaymentService {
         const amount = order.totalWithTax;
         const email = order.customer?.emailAddress?.trim() ?? '';
         const phone = (order.shippingAddress?.phoneNumber || order.customer?.phoneNumber || '').trim();
-        const customerName = [order.customer?.firstName, order.customer?.lastName].filter(Boolean).join(' ').trim();
+        const customerName = [order.customer?.firstName, order.customer?.lastName]
+            .filter(Boolean).join(' ').trim().replace(/\s+/g, ' ');
         if (email.length > 48 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
             throw new BadRequestException('Please enter a valid email address of up to 48 characters.');
         }
@@ -125,18 +126,24 @@ export class IciciPaymentService {
             // Format the instant of the request in IST. Database timestamps without
             // time zones can be interpreted in the Node process's local time zone.
             const date = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 19).replace(/\D/g, '');
+            const { merchantId, ...aggregatorFields } = this.merchantFields();
             const response = await this.request(config.sale, {
-                ...this.merchantFields(),
-                merchantTxnNo: sale.reference,
+                addlParam1: '',
+                addlParam2: '',
+                ...aggregatorFields,
                 amount: (amount / 100).toFixed(2),
                 currencyCode: '356',
-                payType: 0,
-                transactionType: 'SALE',
-                txnDate: date,
                 customerEmailID: email,
                 customerMobileNo: phone,
-                ...(/^[a-zA-Z0-9]{1,45}$/.test(customerName) && { customerName }),
+                customerName: customerName.length <= 45 && /^[a-zA-Z0-9]+(?: [a-zA-Z0-9]+)*$/.test(customerName)
+                    ? customerName
+                    : '',
+                merchantId,
+                merchantTxnNo: sale.reference,
+                payType: '0',
                 returnURL: config.callback.href,
+                transactionType: 'SALE',
+                txnDate: date,
             }, sale.reference);
             if (!this.matchesMerchant(response) || response.merchantTxnNo !== sale.reference) {
                 this.diagnostic(sale.reference, config.sale, 'SALE', 'merchant_or_reference_mismatch', response);
@@ -485,9 +492,13 @@ export class IciciPaymentService {
         let httpStatus: number | undefined;
         let result: IciciFields | undefined;
         try {
+            const sale = fields.transactionType === 'SALE';
             const response = await fetch(url, {
-                method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
-                headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                method: 'POST', redirect: 'error', signal: AbortSignal.timeout(sale ? 30000 : 15000),
+                headers: {
+                    'Content-Type': 'application/json',
+                    Accept: sale ? 'application/json, text/plain, */*' : 'application/json',
+                },
                 body: JSON.stringify({ ...fields, secureHash: secureHash(fields, this.options.secretKey) }),
             });
             httpStatus = response.status;

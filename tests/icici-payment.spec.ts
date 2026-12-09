@@ -139,16 +139,28 @@ function setup(existing: Partial<IciciTransaction>[] = [], state = 'ArrangingPay
 }
 
 test('opens hosted checkout on a signed production Sale response', async t => {
-    const { service, order, rows } = setup();
+    const aggregatorId = options.merchantId;
+    const { service, order, rows } = setup([], 'ArrangingPayment', { ...options, aggregatorId });
+    Object.assign(order.customer!, { firstName: 'Example', lastName: 'Customer' });
+    const timeout = t.mock.method(AbortSignal, 'timeout');
     t.mock.method(globalThis, 'fetch', async (url: URL, init: RequestInit) => {
         assert.equal(url.href, 'https://pgpay.icicibank.com/pg/api/v2/initiateSale');
         const wire = JSON.parse(String(init.body));
-        assert.equal(wire.secureHash, bankReferenceHash(wire));
-        assert.equal(wire.amount, '123.00');
+        assert.equal(init.method, 'POST');
+        assert.equal(new Headers(init.headers).get('content-type'), 'application/json');
+        assert.equal(new Headers(init.headers).get('accept'), 'application/json, text/plain, */*');
+        const expected = {
+            addlParam1: '', addlParam2: '', aggregatorID: aggregatorId, amount: '123.00', currencyCode: '356',
+            customerEmailID: order.customer!.emailAddress, customerMobileNo: '9000000000',
+            customerName: 'Example Customer', merchantId: options.merchantId, merchantTxnNo: wire.merchantTxnNo,
+            payType: '0', returnURL: options.callbackUrl, transactionType: 'SALE', txnDate: wire.txnDate,
+        };
+        assert.equal(String(init.body), JSON.stringify({ ...expected, secureHash: bankReferenceHash(expected) }));
         return Response.json(signed(hosted(wire)));
     });
     const payment = await service.initiate(ctx, order);
     assert.equal(payment.status, 'INITIATED');
+    assert.equal(timeout.mock.calls[0].arguments[0], 30000);
     assert.equal(new URL(payment.paymentUrl!).searchParams.get('tranCtx'), 'mock-context');
     assert.equal(rows[0].environment, 'production');
 });
@@ -165,7 +177,7 @@ test('invalid customer information stops before Sale reservation or network call
     assert.equal(fetch.mock.callCount(), 0);
 });
 
-test('signs the current IST timestamp and omits an optional name that violates the Sale format', async t => {
+test('signs the current IST timestamp and blanks an unsupported name', async t => {
     t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-07T13:11:14Z') });
     const { service, order } = setup([], 'ArrangingPayment', options, () => new Date('2026-12-07T07:41:14Z'));
     Object.assign(order.customer!, { firstName: 'Example', lastName: "O'Name" });
@@ -174,7 +186,7 @@ test('signs the current IST timestamp and omits an optional name that violates t
     assert.equal((await service.initiate(ctx, order)).status, 'INITIATED');
     const body = JSON.parse(String(request.mock.calls[0].arguments[1].body));
     assert.equal(body.txnDate, '20261207184114');
-    assert.equal('customerName' in body, false);
+    assert.equal(body.customerName, '');
     assert.equal(body.secureHash, secureHash(body, options.secretKey));
 });
 
