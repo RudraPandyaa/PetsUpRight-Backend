@@ -46,12 +46,17 @@ export class IciciPaymentService {
     private async initiateAttempt(ctx: RequestContext, order: Order, allowReplacement: boolean): Promise<ReturnType<IciciPaymentService['result']>> {
         const config = this.config();
         const amount = order.totalWithTax;
-        const email = order.customer?.emailAddress;
-        const phone = order.shippingAddress?.phoneNumber || order.customer?.phoneNumber || '';
+        const email = order.customer?.emailAddress?.trim() ?? '';
+        const phone = (order.shippingAddress?.phoneNumber || order.customer?.phoneNumber || '').trim();
         const customerName = [order.customer?.firstName, order.customer?.lastName].filter(Boolean).join(' ').trim();
+        if (email.length > 48 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+            throw new BadRequestException('Please enter a valid email address of up to 48 characters.');
+        }
+        if (!/^\d{10,13}$/.test(phone)) {
+            throw new BadRequestException('Please enter a mobile number with 10 to 13 digits.');
+        }
         if (order.currencyCode !== 'INR' || !Number.isSafeInteger(amount) || amount <= 0 ||
-            amount > 999999999 || !email || email.length > 48 || !/^\d{10,13}$/.test(phone) ||
-            !order.shippingLines.length) {
+            amount > 999999999 || !order.shippingLines.length) {
             throw new BadRequestException('Check the checkout email, phone, delivery and order amount');
         }
         const reservation = await this.connection.withTransaction(ctx, async tx => {
@@ -140,7 +145,7 @@ export class IciciPaymentService {
             if (response.responseCode !== 'R1000') {
                 this.diagnostic(sale.reference, config.sale, 'SALE', 'gateway_rejected_sale', response);
                 await repo.update({ id: sale.id, status: In(openStatuses) }, { status: 'PENDING' });
-                return this.result(await repo.findOneByOrFail({ id: sale.id }));
+                return this.result(await repo.findOneByOrFail({ id: sale.id }), null, true);
             }
             const redirect = this.hostedUrl(response.redirectURI, config.bankHosts);
             const hostedFailure = !redirect ? 'invalid_redirect_uri'
@@ -360,13 +365,14 @@ export class IciciPaymentService {
         });
     }
 
-    private result(sale: IciciTransaction, paymentUrl?: string | null) {
+    private result(sale: IciciTransaction, paymentUrl?: string | null, gatewayRejected = false) {
         const status = sale.status === 'SUCCESS' && !sale.vendurePaymentId ? 'PENDING' : sale.status;
         return {
             merchantTransactionId: sale.reference, status,
             paymentUrl: ['INITIATED', 'PENDING'].includes(status) ? paymentUrl ?? null : null,
             initiationIncomplete: openStatuses.includes(sale.status) && !sale.paymentUrl,
             manualReview: sale.manualReview,
+            gatewayRejected,
         };
     }
 

@@ -1,9 +1,13 @@
 import * as assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import { test } from 'node:test';
+import { Module } from '@nestjs/common';
+import { NestFactory } from '@nestjs/core';
 import { Order, Payment, RequestContext } from '@vendure/core';
+import { urlencoded } from 'body-parser';
 import { IciciTransaction } from '../src/plugins/icici-payment/entities/icici-transaction.entity';
 import { IciciPaymentController } from '../src/plugins/icici-payment/icici-payment.controller';
-import { secureHash } from '../src/plugins/icici-payment/icici-payment.crypto';
+import { secureHash, verifiedHash } from '../src/plugins/icici-payment/icici-payment.crypto';
 import { IciciPaymentService } from '../src/plugins/icici-payment/icici-payment.service';
 import { IciciFields, IciciOptions } from '../src/plugins/icici-payment/icici-payment.types';
 
@@ -19,6 +23,37 @@ const ctx = { channel: { token: 'channel' } } as RequestContext;
 function signed(fields: IciciFields) {
     return { ...fields, secureHash: secureHash(fields, options.secretKey) };
 }
+
+// Secure_Hash_Functions_Reference.pdf, p. 3. Use a separate implementation as the oracle.
+function bankReferenceHash(fields: IciciFields) {
+    const sorted: IciciFields = {};
+    Object.keys(fields).sort().forEach(key => { sorted[key] = fields[key]; });
+    let text = '';
+    for (const key of Object.keys(sorted)) {
+        const value = sorted[key];
+        if (key === 'secureHash' || value == null) continue;
+        text += typeof value === 'object' ? JSON.stringify(value) : String(value);
+    }
+    return createHmac('sha256', options.secretKey).update(text).digest('hex');
+}
+
+test('five offline fixtures match the bank Node.js reference across JSON serialization', () => {
+    const fixtures: IciciFields[] = [
+        { transactionType: 'SALE', merchantId: '12345', amount: '15.00', payType: 0 },
+        { ...hosted({ merchantTxnNo: 'fixture' }), udfFields: { udf24: 'é /', udf23: [null, true, 0, ''] } },
+        { transactionType: 'STATUS', merchantTxnNo: '0123', originalTxnNo: '0124', aggregatorID: undefined },
+        { responseCode: 'R1000', redirectURI: null, secureHash: 'ignored', showOTPCapturePage: 'N', paymentMode: false },
+        { type: 'x', empty: '', other: null, missing: undefined, zero: 0 },
+    ];
+    for (const fields of fixtures) {
+        const hash = secureHash(fields, options.secretKey);
+        assert.equal(hash, bankReferenceHash(fields));
+        const wire = JSON.parse(JSON.stringify({ ...fields, secureHash: hash }));
+        assert.equal(wire.secureHash, bankReferenceHash(wire));
+        assert.ok(verifiedHash(wire, options.secretKey));
+        assert.equal(verifiedHash({ ...wire, transactionType: 'CHANGED' }, options.secretKey), false);
+    }
+});
 
 function hosted(request: IciciFields) {
     return {
@@ -107,12 +142,27 @@ test('opens hosted checkout on a signed production Sale response', async t => {
     const { service, order, rows } = setup();
     t.mock.method(globalThis, 'fetch', async (url: URL, init: RequestInit) => {
         assert.equal(url.href, 'https://pgpay.icicibank.com/pg/api/v2/initiateSale');
-        return Response.json(signed(hosted(JSON.parse(String(init.body)))));
+        const wire = JSON.parse(String(init.body));
+        assert.equal(wire.secureHash, bankReferenceHash(wire));
+        assert.equal(wire.amount, '123.00');
+        return Response.json(signed(hosted(wire)));
     });
     const payment = await service.initiate(ctx, order);
     assert.equal(payment.status, 'INITIATED');
     assert.equal(new URL(payment.paymentUrl!).searchParams.get('tranCtx'), 'mock-context');
     assert.equal(rows[0].environment, 'production');
+});
+
+test('invalid customer information stops before Sale reservation or network calls', async t => {
+    const { service, order, rows } = setup();
+    const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected gateway request'); });
+    order.customer!.emailAddress = 'not-an-email';
+    await assert.rejects(service.initiate(ctx, order), /valid email address/);
+    order.customer!.emailAddress = ' mock@example.test ';
+    order.customer!.phoneNumber = 'letters';
+    await assert.rejects(service.initiate(ctx, order), /10 to 13 digits/);
+    assert.equal(rows.length, 0);
+    assert.equal(fetch.mock.callCount(), 0);
 });
 
 test('signs the current IST timestamp and omits an optional name that violates the Sale format', async t => {
@@ -154,6 +204,7 @@ for (const scenario of ['rejection', 'unsigned rejection', 'invalid signature', 
         assert.equal(payment.status, 'PENDING');
         assert.equal(payment.paymentUrl, null);
         assert.equal(payment.initiationIncomplete, true);
+        assert.equal(payment.gatewayRejected, scenario === 'rejection');
     });
 }
 
@@ -259,4 +310,53 @@ test('callback and webhook replays share a single settlement', async t => {
     assert.equal(new URL(callback.url).searchParams.get('merchantTransactionId'), rows[0].reference);
     assert.equal(settlementCount(), 1);
     assert.equal(rows[0].vendurePaymentId, '99');
+});
+
+test('HTTP callback and advice parse both formats, verify signatures and acknowledge safely', async t => {
+    const { service, rows, settlementCount } = setup([{}]);
+    // tsx does not emit the constructor metadata that the production tsc build supplies.
+    Reflect.defineMetadata('design:paramtypes', [IciciPaymentService], IciciPaymentController);
+    @Module({
+        controllers: [IciciPaymentController],
+        providers: [{ provide: IciciPaymentService, useValue: service }],
+    })
+    class TestModule {}
+    const receive = globalThis.fetch;
+    const app = await NestFactory.create(TestModule, { logger: false });
+    app.use('/payments', urlencoded({ extended: false, limit: '32kb' }));
+    await app.listen(0, '127.0.0.1');
+    t.after(() => app.close());
+    const base = await app.getUrl();
+    let pending = true;
+    const gateway = t.mock.method(globalThis, 'fetch', async (_url: URL, init: RequestInit) => {
+        const request = JSON.parse(String(init.body));
+        assert.equal(request.transactionType, 'STATUS');
+        assert.equal(request.originalTxnNo, rows[0].reference);
+        return Response.json(signed(pending ? {
+            merchantId: options.merchantId, merchantTxnNo: request.originalTxnNo, responseCode: 'P0030',
+        } : {
+            merchantId: options.merchantId, merchantTxnNo: request.originalTxnNo, responseCode: '000',
+            txnResponseCode: '000', txnStatus: 'SUC', amount: '123.00', txnID: 'gwHTTP',
+        }));
+    });
+    const advice = signed({ merchantId: options.merchantId, merchantTxnNo: rows[0].reference });
+    const form = new URLSearchParams(Object.entries(advice).map(([key, value]) => [key, String(value)]));
+    const post = (route: string, body: URLSearchParams | string) => receive(base + '/payments/' + route, {
+        method: 'POST', redirect: 'manual', body,
+        headers: { 'Content-Type': typeof body === 'string' ? 'application/json' : 'application/x-www-form-urlencoded' },
+    });
+
+    const invalid = await post('webhook', JSON.stringify({ ...advice, secureHash: '0'.repeat(64) }));
+    assert.equal(invalid.status, 400);
+    assert.equal(gateway.mock.callCount(), 0);
+    assert.equal((await post('webhook', form)).status, 503);
+    assert.equal(settlementCount(), 0);
+    pending = false;
+    const browserReturn = await post('callback?merchantTxnNo=ignored', form);
+    assert.equal(browserReturn.status, 303);
+    assert.equal(new URL(browserReturn.headers.get('location')!).searchParams.get('merchantTransactionId'), rows[0].reference);
+    assert.equal((await post('webhook', JSON.stringify(advice))).status, 200);
+    assert.equal((await post('webhook', form)).status, 200);
+    assert.equal(gateway.mock.callCount(), 2);
+    assert.equal(settlementCount(), 1);
 });

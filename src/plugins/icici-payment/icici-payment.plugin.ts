@@ -15,6 +15,7 @@ const shopSchema = gql`
         paymentUrl: String
         initiationIncomplete: Boolean!
         manualReview: Boolean!
+        gatewayRejected: Boolean!
     }
     extend type Mutation { initiateIciciPayment: IciciPaymentResult! }
     extend type Query {
