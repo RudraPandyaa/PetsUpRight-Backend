@@ -1,10 +1,11 @@
 import {
-    BadGatewayException, BadRequestException, Inject, Injectable, Logger, ServiceUnavailableException,
+    BadGatewayException, BadRequestException, Inject, Injectable, Logger, OnApplicationBootstrap, ServiceUnavailableException,
 } from '@nestjs/common';
 import {
     Order, OrderService, Payment, PaymentMethodService, RequestContext, RequestContextService,
     TransactionalConnection, isGraphQlErrorResult,
 } from '@vendure/core';
+import { createHash } from 'node:crypto';
 import { In, IsNull, Raw } from 'typeorm';
 import { IciciTransaction } from './entities/icici-transaction.entity';
 import { secureHash, transactionReference, verifiedHash, verifiedStatusHash } from './icici-payment.crypto';
@@ -23,7 +24,7 @@ const hosts = {
 };
 
 @Injectable()
-export class IciciPaymentService {
+export class IciciPaymentService implements OnApplicationBootstrap {
     private readonly logger = new Logger(IciciPaymentService.name);
     private readonly settlements = new WeakMap<RequestContext, IciciTransaction>();
 
@@ -169,8 +170,8 @@ export class IciciPaymentService {
                 this.diagnostic(sale.reference, config.sale, 'SALE', 'hosted_checkout_ready');
             }
             return this.result(updated, updated.paymentUrl);
-        } catch {
-            this.logger.warn('ICICI initiation result is uncertain for transaction ' + sale.id);
+        } catch (error) {
+            this.logger.warn('ICICI initiation result is uncertain for transaction ' + sale.id + ': ' + this.errorText(error));
             await repo.update({ id: sale.id, status: 'CREATED' }, { status: 'PENDING' });
             return this.result(await repo.findOneByOrFail({ id: sale.id }));
         }
@@ -189,8 +190,8 @@ export class IciciPaymentService {
 
         try {
             return await this.reconcile(fresh);
-        } catch {
-            this.logger.warn('Verified ICICI transaction awaits Vendure settlement: ' + fresh.id);
+        } catch (error) {
+            this.logger.warn('Verified ICICI transaction awaits Vendure settlement: ' + fresh.id + ': ' + this.errorText(error));
             return this.result(fresh);
         }
     }
@@ -202,17 +203,35 @@ export class IciciPaymentService {
         }
         const fields = body as IciciFields;
         const reference = fields.merchantTxnNo;
-        if (typeof reference !== 'string' || !/^[A-F0-9]{20}$/.test(reference) ||
-            !this.matchesMerchant(fields) || !verifiedHash(fields, this.options.secretKey)) {
+        const source = browserReturn ? 'browser_return' : 'payment_advice';
+        const referenceValid = typeof reference === 'string' && /^[A-F0-9]{20}$/.test(reference);
+        const merchantMatches = this.matchesMerchant(fields);
+        const signatureVerified = referenceValid && merchantMatches && verifiedHash(fields, this.options.secretKey);
+        const log = (stage: string, extra: Record<string, unknown> = {}) => this.logger[
+            stage === 'notification_received' ? 'log' : 'warn'](JSON.stringify({
+            environment: this.options.environment, operation: 'NOTIFY', source, stage,
+            reference: referenceValid ? reference : undefined, referenceValid, merchantMatches, signatureVerified,
+            responseCode: typeof fields.responseCode === 'string' ? fields.responseCode.slice(0, 8) : undefined,
+            txnStatus: typeof fields.txnStatus === 'string' ? fields.txnStatus.slice(0, 8) : undefined,
+            gatewayMessage: this.gatewayMessage(fields), fieldNames: Object.keys(fields).sort(), ...extra,
+        }));
+        // A browser return is only a hint: settlement always re-verifies with a signed STATUS call.
+        // Without a payment-advice webhook, an unverifiable return still triggers that STATUS check.
+        if (!referenceValid || !merchantMatches || (!signatureVerified && !browserReturn)) {
+            log('notification_rejected');
             throw new BadRequestException('Invalid ICICI notification');
         }
+        log(signatureVerified ? 'notification_received' : 'unverified_return_checking_status');
         const sale = await this.connection.rawConnection.getRepository(IciciTransaction).findOneBy({ reference, ...this.scope() });
-        if (!sale) throw new BadRequestException('ICICI transaction not found');
+        if (!sale) {
+            log('notification_unknown_transaction');
+            throw new BadRequestException('ICICI transaction not found');
+        }
         try {
             const result = await this.reconcile(sale);
             return { reference, orderCode: sale.orderCode, status: result.status, manualReview: result.manualReview };
         } catch (error) {
-            this.logger.warn('ICICI notification could not reconcile transaction ' + sale.id);
+            this.logger.warn('ICICI notification could not reconcile transaction ' + sale.id + ': ' + this.errorText(error));
             if (!browserReturn) throw error;
             return { reference, orderCode: sale.orderCode, status: 'PENDING' as const };
         }
@@ -244,8 +263,8 @@ export class IciciPaymentService {
             await repo.update(sale.id, { updatedAt: new Date() });
             try {
                 await this.reconcile(sale);
-            } catch {
-                this.logger.warn('ICICI reconciliation will retry transaction ' + sale.id);
+            } catch (error) {
+                this.logger.warn('ICICI reconciliation will retry transaction ' + sale.id + ': ' + this.errorText(error));
             }
         }
     }
@@ -465,10 +484,9 @@ export class IciciPaymentService {
     }
 
     private diagnostic(reference: string, url: URL, operation: unknown, stage: string, fields?: IciciFields,
-        httpStatus?: number, signatureVerified?: boolean) {
-        // Gateway descriptions can contain customer data. Describe only recognized codes.
+        httpStatus?: number, signatureVerified?: boolean, error?: string) {
         const code = fields?.responseCode;
-        const responseCode = typeof code === 'string' && /^(?:\d{1,4}|[RPA]\d{4})$/.test(code) ? code : undefined;
+        const responseCode = typeof code === 'string' && /^(?:\d{1,4}|[A-Z]{1,2}\d{3,4})$/.test(code) ? code : undefined;
         const responseDescription = responseCode === 'R1000' || successCodes.includes(responseCode ?? '') ? 'Request accepted'
             : notFoundCodes.includes(responseCode ?? '') ? 'Transaction not found'
             : expiryCodes.includes(responseCode ?? '') ? 'Transaction expired'
@@ -487,6 +505,12 @@ export class IciciPaymentService {
         const message = JSON.stringify({
             environment: this.options.environment, reference, operation, stage,
             endpoint: url.origin + url.pathname, httpStatus, responseCode, responseDescription,
+            gatewayMessage: this.gatewayMessage(fields),
+            txnStatus: typeof fields?.txnStatus === 'string' ? fields.txnStatus : undefined,
+            txnResponseCode: typeof fields?.txnResponseCode === 'string' && /^[A-Z0-9]{1,6}$/.test(fields.txnResponseCode)
+                ? fields.txnResponseCode : undefined,
+            aggregatorIdEchoed: fields && 'aggregatorID' in fields ? fields.aggregatorID ?? null : undefined,
+            error,
             secureHashPresent: fields ? typeof fields.secureHash === 'string' && !!fields.secureHash : undefined,
             signatureVerified, redirectUriPresent: fields ? !!fields.redirectURI : undefined,
             tranCtxPresent: fields ? !!fields.tranCtx : undefined, redirectHostname,
@@ -507,11 +531,16 @@ export class IciciPaymentService {
         try {
             const sale = fields.transactionType === 'SALE';
             if (sale) {
+                // Identifiers below are merchant configuration, not secrets. The key is logged only as a fingerprint.
                 this.logger.log(JSON.stringify({
                     environment: this.options.environment, reference, operation: 'SALE', stage: 'sending_request',
                     endpoint: url.origin + url.pathname,
-                    aggregatorIdPresent: typeof fields.aggregatorID === 'string' && fields.aggregatorID.length > 0,
+                    merchantId: fields.merchantId, aggregatorID: fields.aggregatorID ?? null,
+                    keyFingerprint: this.keyFingerprint(),
+                    amount: fields.amount, currencyCode: fields.currencyCode, txnDate: fields.txnDate,
+                    returnURL: fields.returnURL,
                     customerNamePresent: typeof fields.customerName === 'string' && fields.customerName.length > 0,
+                    customerEmailPresent: typeof fields.customerEmailID === 'string' && fields.customerEmailID.length > 0,
                     customerMobileLength: typeof fields.customerMobileNo === 'string' ? fields.customerMobileNo.length : 0,
                     payTypeType: typeof fields.payType,
                 }));
@@ -536,6 +565,12 @@ export class IciciPaymentService {
             }
             result = body as IciciFields;
             if (result.secureHash == null || result.secureHash === '') {
+                // ICICI leaves validation rejections (e.g. P1006 "Invalid aggregatorID passed.") unsigned.
+                // Such a response carries no hosted URL, so it is only ever used to report the rejection.
+                if (sale && this.isUnsignedSaleRejection(result, fields)) {
+                    this.diagnostic(reference, url, 'SALE', 'unsigned_gateway_rejection', result, httpStatus, false);
+                    return result;
+                }
                 stage = 'missing_response_signature';
                 throw new Error('Gateway response is unsigned');
             }
@@ -549,8 +584,56 @@ export class IciciPaymentService {
         } catch (error) {
             if (stage === 'network_error' && error instanceof Error && error.name === 'TimeoutError') stage = 'network_timeout';
             this.diagnostic(reference, url, fields.transactionType, stage, result, httpStatus,
-                stage === 'invalid_signature' || stage === 'missing_response_signature' ? false : undefined);
+                stage === 'invalid_signature' || stage === 'missing_response_signature' ? false : undefined,
+                stage === 'network_error' || stage === 'invalid_response_body' ? this.errorText(error) : undefined);
             throw new BadGatewayException('ICICI payment verification is temporarily unavailable');
         }
+    }
+
+    private isUnsignedSaleRejection(response: IciciFields, request: IciciFields) {
+        const code = response.responseCode;
+        return typeof code === 'string' && code !== 'R1000' && /^[A-Z]{1,2}\d{3,4}$/.test(code) &&
+            response.merchantTxnNo === request.merchantTxnNo && this.matchesMerchant(response) &&
+            !response.redirectURI && !response.tranCtx;
+    }
+
+    private keyFingerprint() {
+        const key = this.options.secretKey;
+        return key ? createHash('sha256').update(key).digest('hex').slice(0, 8) + '/len' + key.length : 'missing';
+    }
+
+    private errorText(error: unknown) {
+        // fetch() reports DNS/TLS/connection failures in error.cause.
+        const cause = error instanceof Error ? (error as { cause?: unknown }).cause : undefined;
+        const text = error instanceof Error ? `${error.name}: ${error.message}` +
+            (cause instanceof Error ? ` (cause: ${cause.name}: ${cause.message})` : '') : String(error);
+        return text.slice(0, 300);
+    }
+
+    // Gateway descriptions may echo customer details. Mask e-mail addresses and long digit runs.
+    private gatewayMessage(fields?: IciciFields) {
+        const value = fields?.respDescription ?? fields?.responseDescription ?? fields?.txnRespDescription;
+        if (typeof value !== 'string' || !value.trim()) return undefined;
+        return value.replace(/[^\s@]+@[^\s@]+/g, '[email]').replace(/\d{6,}/g, '[digits]').slice(0, 200);
+    }
+
+    onApplicationBootstrap() {
+        if (!this.options?.enabled) {
+            this.logger.log('ICICI payment is disabled');
+            return;
+        }
+        let endpoints: Record<string, string> | string;
+        try {
+            const { sale, command, callback } = this.config();
+            endpoints = { sale: sale.origin + sale.pathname, command: command.origin + command.pathname, callback: callback.href };
+        } catch (error) {
+            endpoints = this.errorText(error);
+        }
+        this.logger.log(JSON.stringify({
+            stage: 'configuration', environment: this.options.environment, merchantId: this.options.merchantId,
+            aggregatorID: this.options.aggregatorId || null, keyFingerprint: this.keyFingerprint(),
+            returnUrl: this.options.returnUrl, endpoints,
+            confirmedNotFoundCodes: this.options.confirmedNotFoundCodes ?? [],
+        }));
     }
 }

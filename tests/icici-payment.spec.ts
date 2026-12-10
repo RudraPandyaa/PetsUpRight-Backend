@@ -239,6 +239,38 @@ for (const scenario of ['rejection', 'unsigned rejection', 'invalid signature', 
     });
 }
 
+test('reports the live unsigned aggregator rejection as a gateway rejection with its reason', async t => {
+    const aggregatorId = options.merchantId;
+    const { service, order } = setup([], 'ArrangingPayment', { ...options, aggregatorId });
+    // Shape returned by pgpay.icicibank.com for an aggregator that is not enabled for Sale.
+    t.mock.method(globalThis, 'fetch', async (_url: URL, init: RequestInit) => {
+        const request = JSON.parse(String(init.body));
+        return Response.json({
+            responseCode: 'P1006', responseDescription: 'Invalid aggregatorID passed.',
+            merchantId: options.merchantId, aggregatorID: aggregatorId, merchantTxnNo: request.merchantTxnNo, secureHash: null,
+        });
+    });
+    const warnings: string[] = [];
+    t.mock.method((service as any).logger, 'warn', (message: string) => { warnings.push(message); });
+    const payment = await service.initiate(ctx, order);
+    assert.equal(payment.status, 'PENDING');
+    assert.equal(payment.paymentUrl, null);
+    assert.equal(payment.gatewayRejected, true);
+    const logged = warnings.map(line => JSON.parse(line)).find(line => line.stage === 'unsigned_gateway_rejection');
+    assert.equal(logged?.responseCode, 'P1006');
+    assert.equal(logged?.gatewayMessage, 'Invalid aggregatorID passed.');
+});
+
+test('an unsigned rejection for another transaction is not trusted', async t => {
+    const { service, order } = setup();
+    t.mock.method(globalThis, 'fetch', async () => Response.json({
+        responseCode: 'P1006', merchantId: options.merchantId, merchantTxnNo: 'F'.repeat(20), secureHash: null,
+    }));
+    const payment = await service.initiate(ctx, order);
+    assert.equal(payment.gatewayRejected, false);
+    assert.equal(payment.paymentUrl, null);
+});
+
 test('signed P0030 awaiting user action blocks another Sale for the same order', async t => {
     const { service, order, rows } = setup([{}]);
     const fetch = t.mock.method(globalThis, 'fetch', async (_url: URL, init: RequestInit) => {
