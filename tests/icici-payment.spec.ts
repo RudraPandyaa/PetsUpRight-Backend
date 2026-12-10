@@ -150,10 +150,10 @@ test('opens hosted checkout on a signed production Sale response', async t => {
         assert.equal(new Headers(init.headers).get('content-type'), 'application/json');
         assert.equal(new Headers(init.headers).get('accept'), 'application/json, text/plain, */*');
         const expected = {
-            addlParam1: '', addlParam2: '', aggregatorID: aggregatorId, amount: '123.00', currencyCode: '356',
+            aggregatorID: aggregatorId, amount: '123.00', currencyCode: '356',
             customerEmailID: order.customer!.emailAddress, customerMobileNo: '9000000000',
             customerName: 'Example Customer', merchantId: options.merchantId, merchantTxnNo: wire.merchantTxnNo,
-            payType: '0', returnURL: options.callbackUrl, transactionType: 'SALE', txnDate: wire.txnDate,
+            payType: 0, returnURL: options.callbackUrl, transactionType: 'SALE', txnDate: wire.txnDate,
         };
         assert.equal(String(init.body), JSON.stringify({ ...expected, secureHash: bankReferenceHash(expected) }));
         return Response.json(signed(hosted(wire)));
@@ -194,7 +194,7 @@ test('invalid customer information stops before Sale reservation or network call
     assert.equal(fetch.mock.callCount(), 0);
 });
 
-test('signs the current IST timestamp and blanks an unsupported name', async t => {
+test('signs the current IST timestamp and omits an unsupported optional name', async t => {
     t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-07T13:11:14Z') });
     const { service, order } = setup([], 'ArrangingPayment', options, () => new Date('2026-12-07T07:41:14Z'));
     Object.assign(order.customer!, { firstName: 'Example', lastName: "O'Name" });
@@ -203,7 +203,7 @@ test('signs the current IST timestamp and blanks an unsupported name', async t =
     assert.equal((await service.initiate(ctx, order)).status, 'INITIATED');
     const body = JSON.parse(String(request.mock.calls[0].arguments[1].body));
     assert.equal(body.txnDate, '20261207184114');
-    assert.equal(body.customerName, '');
+    assert.equal(Object.hasOwn(body, 'customerName'), false);
     assert.equal(body.secureHash, secureHash(body, options.secretKey));
 });
 

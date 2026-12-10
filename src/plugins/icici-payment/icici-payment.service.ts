@@ -128,20 +128,17 @@ export class IciciPaymentService {
             // time zones can be interpreted in the Node process's local time zone.
             const date = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 19).replace(/\D/g, '');
             const { merchantId, ...aggregatorFields } = this.merchantFields();
+            const hasSupportedName = customerName.length <= 45 && /^[a-zA-Z0-9]+(?: [a-zA-Z0-9]+)*$/.test(customerName);
             const response = await this.request(config.sale, {
-                addlParam1: '',
-                addlParam2: '',
                 ...aggregatorFields,
                 amount: (amount / 100).toFixed(2),
                 currencyCode: '356',
                 customerEmailID: email,
                 customerMobileNo: phone,
-                customerName: customerName.length <= 45 && /^[a-zA-Z0-9]+(?: [a-zA-Z0-9]+)*$/.test(customerName)
-                    ? customerName
-                    : '',
+                ...(hasSupportedName && { customerName }),
                 merchantId,
                 merchantTxnNo: sale.reference,
-                payType: '0',
+                payType: 0,
                 returnURL: config.callback.href,
                 transactionType: 'SALE',
                 txnDate: date,
@@ -509,6 +506,16 @@ export class IciciPaymentService {
         let result: IciciFields | undefined;
         try {
             const sale = fields.transactionType === 'SALE';
+            if (sale) {
+                this.logger.log(JSON.stringify({
+                    environment: this.options.environment, reference, operation: 'SALE', stage: 'sending_request',
+                    endpoint: url.origin + url.pathname,
+                    aggregatorIdPresent: typeof fields.aggregatorID === 'string' && fields.aggregatorID.length > 0,
+                    customerNamePresent: typeof fields.customerName === 'string' && fields.customerName.length > 0,
+                    customerMobileLength: typeof fields.customerMobileNo === 'string' ? fields.customerMobileNo.length : 0,
+                    payTypeType: typeof fields.payType,
+                }));
+            }
             const response = await fetch(url, {
                 method: 'POST', redirect: 'error', signal: AbortSignal.timeout(sale ? 30000 : 15000),
                 headers: {
