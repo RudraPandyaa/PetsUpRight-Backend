@@ -1,12 +1,14 @@
 import { BadRequestException } from '@nestjs/common';
 import { Args, Mutation, Query, Resolver } from '@nestjs/graphql';
 import { ActiveOrderService, Allow, ConfigService, Ctx, OrderService, Permission, RequestContext } from '@vendure/core';
+import { MockPaymentService } from '../mock-payment/mock-payment.service';
 import { IciciPaymentService } from './icici-payment.service';
 
 @Resolver()
 export class IciciPaymentResolver {
     constructor(
         private readonly service: IciciPaymentService,
+        private readonly mockPayment: MockPaymentService,
         private readonly activeOrders: ActiveOrderService,
         private readonly orders: OrderService,
         private readonly config: ConfigService,
@@ -20,6 +22,9 @@ export class IciciPaymentResolver {
         if (!order || order.state !== 'ArrangingPayment') {
             throw new BadRequestException('Order is not ready for payment');
         }
+        if (this.mockPayment.isEnabled()) {
+            return this.mockPayment.pay(ctx, order);
+        }
         return this.service.initiate(ctx, order);
     }
 
@@ -32,6 +37,9 @@ export class IciciPaymentResolver {
     ) {
         const inaccessible = new BadRequestException('Payment transaction not accessible');
         if (!/^[A-F0-9]{20}$/.test(reference)) throw inaccessible;
+        if (this.mockPayment.isEnabled()) {
+            return this.mockPayment.status(ctx, reference, orderCode);
+        }
         const sale = await this.service.find(ctx, reference);
         if (!sale || sale.channelToken !== ctx.channel.token) throw inaccessible;
         const order = await this.orders.findOne(ctx, sale.orderId, ['customer.user']);

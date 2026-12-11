@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import { bootstrap, JobQueueService, runMigrations } from '@vendure/core';
 import { config } from './vendure-config';
 

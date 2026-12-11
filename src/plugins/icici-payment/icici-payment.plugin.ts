@@ -6,6 +6,7 @@ import { iciciPaymentHandler } from './icici-payment.handler';
 import { IciciPaymentResolver } from './icici-payment.resolver';
 import { IciciPaymentService } from './icici-payment.service';
 import { ICICI_OPTIONS, IciciOptions } from './icici-payment.types';
+import { MockPaymentService } from '../mock-payment/mock-payment.service';
 
 const shopSchema = gql`
     enum IciciPaymentStatus { CREATED INITIATED PENDING SUCCESS FAILED EXPIRED }
@@ -34,7 +35,7 @@ const reconcile = new ScheduledTask({
 @VendurePlugin({
     imports: [PluginCommonModule],
     entities: [IciciTransaction],
-    providers: [IciciPaymentService, { provide: ICICI_OPTIONS, useFactory: () => IciciPaymentPlugin.options }],
+    providers: [IciciPaymentService, MockPaymentService, { provide: ICICI_OPTIONS, useFactory: () => IciciPaymentPlugin.options }],
     controllers: [IciciPaymentController],
     shopApiExtensions: { schema: shopSchema, resolvers: [IciciPaymentResolver] },
     configuration: config => {

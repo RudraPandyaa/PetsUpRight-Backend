@@ -1,5 +1,4 @@
 import {
-    EntityHydrator,
     Fulfillment,
     FulfillmentStateTransitionEvent,
     Order,
@@ -9,6 +8,7 @@ import {
 import {
     EmailEventListener
 } from '@vendure/email-plugin';
+import { matchesFulfillmentEmailTransition } from './shiprocket-email.handlers';
 
 function getDeliveryType(shippingLines: any[]): string {
     const methods = shippingLines
@@ -103,7 +103,15 @@ function createAdminFulfillmentHandler(
 ) {
     return new EmailEventListener(templateType)
         .on(FulfillmentStateTransitionEvent)
-        .filter(event => !!adminEmail() && event.toState === targetState)
+        .filter(
+            event =>
+                !!adminEmail() &&
+                matchesFulfillmentEmailTransition(
+                    event.fromState,
+                    event.toState,
+                    targetState,
+                ),
+        )
         .loadData(async ({ event, injector }) => {
             const connection = injector.get(TransactionalConnection);
 
@@ -150,9 +158,11 @@ function createAdminFulfillmentHandler(
                 deliveryType: getDeliveryType(shippingLines),
                 shippingMethodName,
                 fulfillment: {
-                    trackingCode: fulfillment.trackingCode ?? '',
+                    trackingCode: fulfillment.trackingCode?.trim() || 'Not assigned',
                     courierName:
-                        fields.shiprocketCourierName || shippingMethodName,
+                        fields.shiprocketCourierName ||
+                        fulfillment.method?.trim() ||
+                        shippingMethodName,
                     state: fulfillment.state,
                 },
             };

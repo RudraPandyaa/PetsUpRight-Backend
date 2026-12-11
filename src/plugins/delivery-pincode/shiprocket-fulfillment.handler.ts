@@ -236,26 +236,9 @@ export const shiprocketFulfillmentHandler = new FulfillmentHandler({
     },
 
     createFulfillment: async (ctx, orders) => {
-        let stage = 'checking mode';
+        let stage = 'validating order';
 
         try {
-            const mockEnabled =
-                process.env.SHIPROCKET_MOCK_MODE?.trim().toLowerCase() === 'true';
-            const liveEnabled =
-                process.env.SHIPROCKET_LIVE_MODE?.trim().toLowerCase() === 'true';
-
-            if (mockEnabled === liveEnabled) {
-                throw new Error(
-                    'Set exactly one of SHIPROCKET_MOCK_MODE=true or SHIPROCKET_LIVE_MODE=true.',
-                );
-            }
-
-            if (mockEnabled && process.env.NODE_ENV === 'production') {
-                throw new Error(
-                    'Mock Shiprocket fulfillment cannot run in production.',
-                );
-            }
-
             const order = orders[0];
             if (!order) {
                 throw new Error('No order was provided for fulfillment.');
@@ -323,12 +306,10 @@ export const shiprocketFulfillmentHandler = new FulfillmentHandler({
             const pickupStatus =
                 typeof pickupResult.status === 'string'
                     ? pickupResult.status
-                    : mockEnabled
-                    ? 'MOCK_PICKUP_SCHEDULED'
                     : 'PICKUP_REQUESTED';
 
             return {
-                method: mockEnabled ? 'Shiprocket (Mock)' : 'Shiprocket',
+                method: 'Shiprocket',
                 trackingCode: awbData.awb_code,
                 customFields: {
                     shiprocketOrderId: String(shipment.order_id),

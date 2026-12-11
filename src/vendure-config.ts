@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import {
   DefaultJobQueuePlugin,
   DefaultSchedulerPlugin,
@@ -27,6 +28,7 @@ import { CmsPlugin } from "./plugins/cms/cms.plugin";
 import { razorpayPaymentHandler } from "./plugins/razorpay/razorpay-payment-handler";
 import { RazorpayPlugin } from "./plugins/razorpay/razorpay.plugin";
 import { IciciPaymentPlugin } from './plugins/icici-payment/icici-payment.plugin';
+import { isMockPaymentEnabled, mockPaymentHandler } from './plugins/mock-payment/mock-payment.handler';
 import { json, urlencoded } from 'body-parser';
 import { shopApiCachePlugin } from './plugins/shop-api-cache/shop-api-cache';
 const IS_DEV = process.env.APP_ENV === "dev";
@@ -113,6 +115,7 @@ export const config: VendureConfig = {
                 'http://localhost:5174',
                 'http://localhost:3001',
                 'http://127.0.0.1:3001',
+                'http://localhost:3002',
                 'http://localhost:3000'
             ],
             credentials: true,
@@ -175,7 +178,9 @@ export const config: VendureConfig = {
         },
       },
   paymentOptions: {
-    paymentMethodHandlers: [razorpayPaymentHandler],
+    paymentMethodHandlers: isMockPaymentEnabled()
+      ? [razorpayPaymentHandler, mockPaymentHandler]
+      : [razorpayPaymentHandler],
   },
     shippingOptions: {
         shippingEligibilityCheckers: [

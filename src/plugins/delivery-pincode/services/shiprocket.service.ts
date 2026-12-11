@@ -92,30 +92,12 @@ export class ShiprocketService {
     private token: string | null = null;
     private tokenExpiresAt = 0;
     private tokenRequest: Promise<string> | null = null;
-    private isMockMode(): boolean {
-        const enabled =
-            process.env.SHIPROCKET_MOCK_MODE?.trim().toLowerCase() === 'true';
 
-        if (enabled && process.env.NODE_ENV === 'production') {
-            throw new Error('SHIPROCKET_MOCK_MODE cannot be enabled in production');
-        }
-
-        return enabled;
-    }
     async getCourierOptions(input: {
         deliveryPincode: string;
         weightKg: number;
         cod: boolean;
     }): Promise<ShiprocketCourierOption[]> {
-        if (this.isMockMode()) {
-            return [{
-                courierId: 999999,
-                courierName: 'MOCK Courier',
-                rate: 177.72,
-                estimatedDelivery: 'Mock ETA',
-                estimatedDeliveryDays: 3,
-            }];
-        }
 
         const pickupPincode = this.requiredEnv(
             'SHIPROCKET_PICKUP_POSTCODE',
@@ -178,16 +160,6 @@ export class ShiprocketService {
     async createAdhocOrder(
         payload: ShiprocketAdhocOrderPayload,
     ): Promise<ShiprocketCreatedOrder> {
-        if (this.isMockMode()) {
-            return {
-                order_id: 900000001,
-                shipment_id: 800000001,
-                status: 'MOCK_NEW',
-                awb_code: null,
-                courier_company_id: null,
-                courier_name: null,
-            };
-        }
         const token = await this.getToken();
 
         const response = await this.fetchWithTimeout(
@@ -220,54 +192,22 @@ export class ShiprocketService {
     
 
     async assignAwb(
-    shipmentId: number,
-    courierId: number,
-): Promise<Record<string, unknown>> {
-    if (this.isMockMode()) {
-        return {
-            awb_assign_status: 1,
-            response: {
-                data: {
-                    shipment_id: shipmentId,
-                    awb_code: `MOCK-AWB-${shipmentId}-${Date.now()}-${Math.random()
-                        .toString(36)
-                        .slice(2, 8)}`,
-                    courier_company_id: courierId,
-                    courier_name: 'MOCK Courier',
-                },
-            },
-        };
-    }
-
-    return this.postJson('/courier/assign/awb', {
-        shipment_id: shipmentId,
-        courier_id: courierId,
-    });
+        shipmentId: number,
+        courierId: number,
+    ): Promise<Record<string, unknown>> {
+        return this.postJson('/courier/assign/awb', {
+            shipment_id: shipmentId,
+            courier_id: courierId,
+        });
     }
 
     async requestPickup(shipmentId: number): Promise<Record<string, unknown>> {
-        if (this.isMockMode()) {
-            return {
-                pickup_status: 1,
-                shipment_id: shipmentId,
-                status: 'MOCK_PICKUP_SCHEDULED',
-            };
-        }
-
         return this.postJson('/courier/generate/pickup', {
             shipment_id: [shipmentId],
         });
     }
 
     async getTracking(shipmentId: number): Promise<Record<string, unknown>> {
-        if (this.isMockMode()) {
-            return {
-                shipment_id: shipmentId,
-                status: 'MOCK_IN_TRANSIT',
-                isMock: true,
-            };
-        }
-
         const token = await this.getToken();
         const response = await this.fetchWithTimeout(
             `${SHIPROCKET_API}/courier/track/shipment/${shipmentId}`,
