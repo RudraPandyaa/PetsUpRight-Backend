@@ -29,6 +29,7 @@ export class CmsInitService implements OnApplicationBootstrap {
 
         await this.cmsPageService.ensureHomePage(ctx);
         await this.cmsPageService.ensurePoliciesPage(ctx);
+        await this.cmsPageService.ensureReturnExchangePolicyPage(ctx);
 
         console.log('CMS pages checked/created');
     }

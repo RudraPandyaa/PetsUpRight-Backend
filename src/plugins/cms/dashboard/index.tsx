@@ -320,6 +320,7 @@ defineDashboardExtension({
                     page?.slug?.toLowerCase() ?? '',
                 );
                 const isPoliciesPage = page?.slug === 'policies';
+                const isReturnExchangePolicyPage = page?.slug === 'return-exchange-policy';
 
                 const heroSection = page?.sections.find(
                     section => section.type === 'hero',
@@ -1302,7 +1303,7 @@ defineDashboardExtension({
                                 <div className="flex flex-col gap-6">
                                     <div className="order-first flex items-center justify-between gap-4">
                                         <h2 className="text-lg font-medium">
-                                            {isPoliciesPage ? 'Policies Content' : 'Homepage Content'}
+                                            {isReturnExchangePolicyPage ? 'Return & Exchange Policy' : isPoliciesPage ? 'Policies Content' : 'Homepage Content'}
                                         </h2>
 
                                         <Button
@@ -1315,7 +1316,7 @@ defineDashboardExtension({
                                     </div>
 
                                     <p className="text-sm text-muted-foreground">
-                                        Manage selected {isPoliciesPage ? 'policy' : isContactPage ? 'contact page' : 'homepage'} content.
+                                        Manage selected {isPoliciesPage || isReturnExchangePolicyPage ? 'policy' : isContactPage ? 'contact page' : 'homepage'} content.
                                     </p>
 
                                     <div className="order-0 border rounded-lg p-4 space-y-4">

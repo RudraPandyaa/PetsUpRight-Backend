@@ -136,6 +136,30 @@ export class CmsPageService {
     });
 }
 
+    async ensureReturnExchangePolicyPage(ctx: RequestContext): Promise<void> {
+        const slug = 'return-exchange-policy';
+        await this.connection.withTransaction(ctx, async txCtx => {
+            const pages = this.connection.getRepository(txCtx, CmsPage);
+            if (await pages.existsBy({ slug })) return;
+
+            await pages.createQueryBuilder().insert().values({
+                title: 'Return & Exchange Policy', slug, isPublished: false,
+            }).orIgnore().execute();
+            const page = await pages.findOneOrFail({
+                where: { slug },
+                lock: { mode: 'pessimistic_write' },
+            });
+            const sections = this.connection.getRepository(txCtx, CmsSection);
+            if (await sections.findOne({ where: { page: { id: page.id } } })) return;
+            await sections.save(sections.create({
+                page,
+                type: 'text',
+                position: 1,
+                data: { text: '', publishedText: '' },
+            }));
+        });
+    }
+
     async ensurePoliciesPage(ctx: RequestContext): Promise<CmsPage> {
         const pageRepository = this.connection.getRepository(ctx, CmsPage);
         let page = await pageRepository.findOne({
