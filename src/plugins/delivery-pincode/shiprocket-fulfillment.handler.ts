@@ -4,7 +4,9 @@ import {
     Injector,
     LanguageCode,
     Order,
+    TransactionalConnection,
 } from '@vendure/core';
+import { ShiprocketShipment } from './entities/shiprocket-shipment.entity';
 import {
     ShiprocketAdhocOrderPayload,
     ShiprocketService,
@@ -12,6 +14,37 @@ import {
 
 let shiprocketService: ShiprocketService;
 let entityHydrator: EntityHydrator;
+let connection: TransactionalConnection;
+
+async function getOrCreateShipment(payload: ShiprocketAdhocOrderPayload) {
+    // Commit the provider IDs independently of Vendure's fulfillment transaction,
+    // which can roll back if AWB assignment or pickup fails.
+    return connection.rawConnection.transaction(async manager => {
+        const repo = manager.getRepository(ShiprocketShipment);
+        const orderCode = payload.order_id;
+        await repo.createQueryBuilder().insert().values({ orderCode }).orIgnore().execute();
+        const shipment = await repo.findOneOrFail({
+            where: { orderCode },
+            lock: { mode: 'pessimistic_write' },
+        });
+        if (shipment.shipmentId != null && shipment.shiprocketOrderId != null) {
+            return { shipmentId: shipment.shipmentId, shiprocketOrderId: shipment.shiprocketOrderId };
+        }
+        const created = await shiprocketService.createAdhocOrder(payload);
+        const shipmentId = Number(created.shipment_id);
+        const shiprocketOrderId = Number(created.order_id);
+        if (![shipmentId, shiprocketOrderId].every(id => Number.isSafeInteger(id) && id > 0)) {
+            throw new Error('Shiprocket returned invalid shipment IDs.');
+        }
+        await repo.update(orderCode, { shipmentId, shiprocketOrderId });
+        return { shipmentId, shiprocketOrderId };
+    });
+}
+
+function trackingNumber(value: unknown): string | undefined {
+    if (typeof value === 'string') return value.trim() || undefined;
+    return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? String(value) : undefined;
+}
 
 const requiredValue = (value: unknown, label: string): string => {
     const result = String(value ?? '').trim();
@@ -233,10 +266,12 @@ export const shiprocketFulfillmentHandler = new FulfillmentHandler({
     init(injector: Injector) {
         shiprocketService = injector.get(ShiprocketService);
         entityHydrator = injector.get(EntityHydrator);
+        connection = injector.get(TransactionalConnection);
     },
 
     createFulfillment: async (ctx, orders) => {
         let stage = 'validating order';
+        let savedShipmentId: number | undefined;
 
         try {
             const order = orders[0];
@@ -257,51 +292,51 @@ export const shiprocketFulfillmentHandler = new FulfillmentHandler({
                 'shipping pincode',
             );
 
-            stage = 'checking courier availability';
-            const couriers = await shiprocketService.getCourierOptions({
-                deliveryPincode,
-                weightKg,
-                cod: false,
-            });
+            stage = 'loading or creating Shiprocket shipment';
+            const { shipmentId, shiprocketOrderId } = await getOrCreateShipment(payload);
+            savedShipmentId = shipmentId;
 
-            const courier = couriers[0];
-            if (!courier) {
-                throw new Error(
-                    `No Shiprocket courier is available for pincode ${deliveryPincode}.`,
-                );
-            }
-
-            stage = 'creating Shiprocket order';
-            const shipment = await shiprocketService.createAdhocOrder(payload);
-
-            stage = 'assigning AWB';
-            const awbResult = await shiprocketService.assignAwb(
-                shipment.shipment_id,
-                courier.courierId,
-            );
-
-            const awbResponse = awbResult as {
-                awb_assign_status?: number;
-                response?: {
-                    data?: {
-                        awb_code?: string;
-                        courier_name?: string;
-                    };
-                };
-                message?: string;
+            const readDetails = async () => {
+                const details = await shiprocketService.getShipmentDetails(shipmentId);
+                if (Number(details.order_id) !== shiprocketOrderId) {
+                    throw new Error('Shiprocket shipment belongs to a different order.');
+                }
+                return details;
             };
 
-            const awbData = awbResponse.response?.data;
-            if (awbResponse.awb_assign_status === 0 || !awbData?.awb_code) {
-                throw new Error(
-                    awbResponse.message ?? 'Shiprocket did not return an AWB code.',
-                );
+            stage = 'checking existing AWB';
+            const details = await readDetails();
+            let awb = trackingNumber(details.awb);
+            let courierName = details.courier;
+            if (!awb) {
+                stage = 'checking courier availability';
+                const [courier] = await shiprocketService.getCourierOptions({ deliveryPincode, weightKg, cod: false });
+                if (!courier) throw new Error('No Shiprocket courier is available.');
+
+                stage = 'assigning AWB';
+                try {
+                    const result = await shiprocketService.assignAwb(shipmentId, courier.courierId) as {
+                        awb_assign_status?: number;
+                        response?: { data?: { awb_code?: string; courier_name?: string } };
+                    };
+                    if (result.awb_assign_status !== 0) {
+                        awb = trackingNumber(result.response?.data?.awb_code);
+                        courierName = result.response?.data?.courier_name ?? courier.courierName;
+                    }
+                } catch {
+                    // A transport or provider error can still leave the shipment with an assigned AWB.
+                }
+                if (!awb) {
+                    stage = 'recovering AWB from shipment details';
+                    const recovered = await readDetails();
+                    awb = trackingNumber(recovered.awb);
+                    courierName = recovered.courier;
+                }
             }
+            if (!awb) throw new Error('Shiprocket has not assigned an AWB.');
 
             stage = 'requesting pickup';
-            const pickupResult = await shiprocketService.requestPickup(
-                shipment.shipment_id,
-            );
+            const pickupResult = await shiprocketService.requestPickup(shipmentId);
 
             const pickupStatus =
                 typeof pickupResult.status === 'string'
@@ -310,22 +345,25 @@ export const shiprocketFulfillmentHandler = new FulfillmentHandler({
 
             return {
                 method: 'Shiprocket',
-                trackingCode: awbData.awb_code,
+                trackingCode: awb,
                 customFields: {
-                    shiprocketOrderId: String(shipment.order_id),
-                    shiprocketShipmentId: String(shipment.shipment_id),
-                    shiprocketAwbCode: awbData.awb_code,
-                    shiprocketCourierName:
-                        awbData.courier_name ?? courier.courierName,
+                    shiprocketOrderId: String(shiprocketOrderId),
+                    shiprocketShipmentId: String(shipmentId),
+                    shiprocketAwbCode: awb,
+                    shiprocketCourierName: courierName,
                     shiprocketStatus: pickupStatus,
                 },
             };
-        } catch (error) {
+        } catch {
             console.error(
                 `[Shiprocket fulfillment failed at: ${stage}]`,
-                error instanceof Error ? error.stack ?? error.message : error,
+                savedShipmentId == null ? 'No shipment ID recorded.' : `Shipment ID: ${savedShipmentId}.`,
             );
-            throw error;
+            throw new Error(
+                savedShipmentId == null
+                    ? `Shiprocket fulfillment failed while ${stage}.`
+                    : `Shiprocket fulfillment failed while ${stage}. Retry will reuse shipment ${savedShipmentId}.`,
+            );
         }
     },
 });

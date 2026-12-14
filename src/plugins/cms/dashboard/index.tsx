@@ -1841,21 +1841,25 @@ defineDashboardExtension({
                                                                     { code: 'cat', label: 'Cat' },
                                                                     { code: 'bird', label: 'Bird' },
                                                                     { code: 'fish', label: 'Fish' },
-                                                                    { code: 'guinea-pig', label: 'Guinea Pig' },
-                                                                    { code: 'hamster', label: 'Hamster' },
+                                                                    { code: 'hamster-guinea-pig-turtle-rabbit', label: 'Hamster / Guinea Pig / Turtle / Rabbit' },
                                                                     { code: 'horse', label: 'Horse' },
-                                                                    { code: 'rabbit', label: 'Rabbit' },
-                                                                    { code: 'turtle', label: 'Turtle' },
                                                                     ].map(({ code, label }) => {
-                                                                    const image = draft.images?.[code];
+                                                                    const images = draft.images ?? {};
+                                                                    const legacyCodes = code === 'hamster-guinea-pig-turtle-rabbit'
+                                                                        ? ['hamster', 'guinea-pig', 'guinea pig', 'turtle', 'rabbit']
+                                                                        : [];
+                                                                    const image = Object.prototype.hasOwnProperty.call(images, code)
+                                                                        ? images[code]
+                                                                        : legacyCodes.map(key => images[key]).find(asset => asset?.source || asset?.preview);
+                                                                    const preview = image?.preview || image?.source;
 
                                                                     return (
                                                                         <div key={code} className="space-y-2 rounded-md border p-3">
                                                                         <Label>{label}</Label>
 
-                                                                        {image?.preview && (
+                                                                        {preview && (
                                                                             <img
-                                                                            src={image.preview}
+                                                                            src={preview}
                                                                             alt={label}
                                                                             className="h-24 w-32 rounded border object-cover"
                                                                             />
@@ -1870,7 +1874,7 @@ defineDashboardExtension({
                                                                             setAssetPickerOpen(true);
                                                                             }}
                                                                         >
-                                                                            {image?.preview ? 'Change image' : 'Select image'}
+                                                                            {preview ? 'Change image' : 'Select image'}
                                                                         </Button>
                                                                         {image && (
                                                                             <Button
@@ -1885,6 +1889,9 @@ defineDashboardExtension({
                                                                                     };
 
                                                                                     delete updatedImages[code];
+                                                                                    for (const legacyCode of legacyCodes) {
+                                                                                        delete updatedImages[legacyCode];
+                                                                                    }
 
                                                                                     const nextData = {
                                                                                         ...currentDraft,

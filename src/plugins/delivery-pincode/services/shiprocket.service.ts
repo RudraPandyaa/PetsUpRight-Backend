@@ -39,6 +39,13 @@ export interface ShiprocketCreatedOrder {
     courier_name?: string | null;
 }
 
+export interface ShiprocketShipmentDetails {
+    id: number;
+    order_id: number;
+    awb: string | null;
+    courier: string | null;
+}
+
 export interface ShiprocketOrderItem {
     name: string;
     sku: string;
@@ -207,6 +214,26 @@ export class ShiprocketService {
         });
     }
 
+    async getShipmentDetails(shipmentId: number): Promise<ShiprocketShipmentDetails> {
+        const token = await this.getToken();
+        const response = await this.fetchWithTimeout(`${SHIPROCKET_API}/shipments/${shipmentId}`, {
+            method: 'GET',
+            headers: {
+                Authorization: `Bearer ${token}`,
+                Accept: 'application/json',
+            },
+        });
+        if (!response.ok) {
+            throw new Error(`Shiprocket shipment lookup failed (HTTP ${response.status}).`);
+        }
+        const body = await response.json() as { data?: ShiprocketShipmentDetails } | null;
+        if (!body?.data || Number(body.data.id) !== shipmentId ||
+            !Object.prototype.hasOwnProperty.call(body.data, 'awb')) {
+            throw new Error('Shiprocket returned invalid shipment details.');
+        }
+        return body.data;
+    }
+
     async getTracking(shipmentId: number): Promise<Record<string, unknown>> {
         const token = await this.getToken();
         const response = await this.fetchWithTimeout(
@@ -249,6 +276,10 @@ export class ShiprocketService {
         const body = (await response.json()) as Record<string, unknown>;
 
         if (!response.ok) {
+            if (path === '/courier/generate/pickup' && response.status === 400 &&
+                typeof body.message === 'string' && /^already in pickup queue\.?$/i.test(body.message.trim())) {
+                return { status: 'PICKUP_QUEUED' };
+            }
             throw new Error(
                 `Shiprocket request failed (${response.status}): ${JSON.stringify(body)}`,
             );

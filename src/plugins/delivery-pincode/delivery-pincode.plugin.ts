@@ -15,6 +15,7 @@ import {
 } from './api/deliverable-pincode.schema';
 import { deliverablePincodeOrderProcess } from './deliverable-pincode-order-process';
 import { DeliverablePincode } from './entities/deliverable-pincode.entity';
+import { ShiprocketShipment } from './entities/shiprocket-shipment.entity';
 import { DeliverablePincodeService } from './services/deliverable-pincode.service';
 import { IndiaPostPincodeService } from './services/india-post-pincode.service';
 import { ShiprocketService } from './services/shiprocket.service';
@@ -29,7 +30,7 @@ import { ShiprocketTrackingController } from './shiprocket-tracking.controller';
 @VendurePlugin({    
     imports: [PluginCommonModule],
 
-    entities: [DeliverablePincode],
+    entities: [DeliverablePincode, ShiprocketShipment],
 
     providers: [
         DeliverablePincodeService,

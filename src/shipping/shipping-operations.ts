@@ -15,6 +15,30 @@ let pincodeService: DeliverablePincodeService;
 let shiprocketService: ShiprocketService;
 let entityHydrator: EntityHydrator;
 
+const freeDeliveryArgs = {
+    minimumOrderValueForFreeDelivery: {
+        type: 'int' as const,
+        ui: { component: 'currency-form-input' },
+        defaultValue: 50_000,
+        label: [
+            {
+                languageCode: LanguageCode.en,
+                value: 'Minimum order value for free delivery',
+            },
+        ],
+    },
+};
+
+function qualifiesForFreeDelivery(order: Order, configuredMinimum?: number): boolean {
+    const minimum = typeof configuredMinimum === 'number' &&
+        Number.isSafeInteger(configuredMinimum) && configuredMinimum >= 0
+        ? configuredMinimum
+        : freeDeliveryArgs.minimumOrderValueForFreeDelivery.defaultValue;
+    // Prorated line prices include product tax and both item and order discounts.
+    const merchandiseSubtotal = order.lines.reduce((sum, line) => sum + line.proratedLinePriceWithTax, 0);
+    return merchandiseSubtotal >= minimum;
+}
+
 async function getWeightKg(
     ctx: RequestContext,
     order: Order,
@@ -138,6 +162,7 @@ export const manualDeliveryCalculator = new ShippingCalculator({
         },
     ],
     args: {
+        ...freeDeliveryArgs,
         fee: {
             type: 'int',
             ui: { component: 'currency-form-input' },
@@ -149,8 +174,8 @@ export const manualDeliveryCalculator = new ShippingCalculator({
             ],
         },
     },
-    calculate: (_ctx, _order, args) => ({
-        price: args.fee,
+    calculate: (_ctx, order, args) => ({
+        price: qualifiesForFreeDelivery(order, args.minimumOrderValueForFreeDelivery) ? 0 : args.fee,
         priceIncludesTax: false,
         taxRate: 0,
         metadata: { deliveryType: 'manual' },
@@ -165,12 +190,12 @@ export const shiprocketCalculator = new ShippingCalculator({
             value: 'Lowest available Shiprocket courier rate',
         },
     ],
-    args: {},
+    args: freeDeliveryArgs,
     init(injector: Injector) {
         shiprocketService = injector.get(ShiprocketService);
         entityHydrator = injector.get(EntityHydrator);
     },
-    calculate: async (ctx, order) => {
+    calculate: async (ctx, order, args) => {
         const pincode = order.shippingAddress?.postalCode;
         const weightKg = await getWeightKg(ctx, order);
 
@@ -191,7 +216,9 @@ export const shiprocketCalculator = new ShippingCalculator({
         }
 
         return {
-            price: Math.round(cheapest.rate * 100),
+            price: qualifiesForFreeDelivery(order, args.minimumOrderValueForFreeDelivery)
+                ? 0
+                : Math.round(cheapest.rate * 100),
             priceIncludesTax: false,
             taxRate: 0,
             metadata: {
