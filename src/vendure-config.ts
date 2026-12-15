@@ -44,7 +44,7 @@ import {
 import { orderCancellationEmailHandlers } from './plugins/delivery-pincode/order-cancellation-email.handlers';
 import { HealthPlugin } from './plugins/health/health.plugin'
 import { shiprocketAdminEmailHandlers } from "./plugins/delivery-pincode/shiprocket-admin-email.handlers";
-import { ShippingInfoPlugin } from './plugins/shipping-info/shipping-info.plugin';
+import { CartRewardsPlugin } from './plugins/cart-rewards/cart-rewards.plugin';
 import { CustomerRegistrationPlugin } from './plugins/customer-registration/customer-registration.plugin';
 import { storefrontOrderConfirmationHandler } from './plugins/customer-registration/order-confirmation-email';
 import {
@@ -556,7 +556,7 @@ export const config: VendureConfig = {
   },
   plugins: [
     CustomerRegistrationPlugin,
-    ShippingInfoPlugin,
+    CartRewardsPlugin,
     GraphiqlPlugin.init(),
     AssetServerPlugin.init({
       route: "assets",

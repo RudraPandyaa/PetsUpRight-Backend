@@ -11,33 +11,12 @@ import {
 import { DeliverablePincodeService } from '../plugins/delivery-pincode/services/deliverable-pincode.service';
 import { ShiprocketService } from '../plugins/delivery-pincode/services/shiprocket.service';
 
+import { CartRewardsService } from '../plugins/cart-rewards/cart-rewards.service';
+
+let cartRewards: CartRewardsService;
 let pincodeService: DeliverablePincodeService;
 let shiprocketService: ShiprocketService;
 let entityHydrator: EntityHydrator;
-
-const freeDeliveryArgs = {
-    minimumOrderValueForFreeDelivery: {
-        type: 'int' as const,
-        ui: { component: 'currency-form-input' },
-        defaultValue: 50_000,
-        label: [
-            {
-                languageCode: LanguageCode.en,
-                value: 'Minimum order value for free delivery',
-            },
-        ],
-    },
-};
-
-function qualifiesForFreeDelivery(order: Order, configuredMinimum?: number): boolean {
-    const minimum = typeof configuredMinimum === 'number' &&
-        Number.isSafeInteger(configuredMinimum) && configuredMinimum >= 0
-        ? configuredMinimum
-        : freeDeliveryArgs.minimumOrderValueForFreeDelivery.defaultValue;
-    // Prorated line prices include product tax and both item and order discounts.
-    const merchandiseSubtotal = order.lines.reduce((sum, line) => sum + line.proratedLinePriceWithTax, 0);
-    return merchandiseSubtotal >= minimum;
-}
 
 async function getWeightKg(
     ctx: RequestContext,
@@ -158,11 +137,10 @@ export const manualDeliveryCalculator = new ShippingCalculator({
     description: [
         {
             languageCode: LanguageCode.en,
-            value: 'Manual delivery fee',
+            value: 'Manual delivery fee. Free delivery is managed in Marketing > Cart Rewards.',
         },
     ],
     args: {
-        ...freeDeliveryArgs,
         fee: {
             type: 'int',
             ui: { component: 'currency-form-input' },
@@ -174,8 +152,11 @@ export const manualDeliveryCalculator = new ShippingCalculator({
             ],
         },
     },
-    calculate: (_ctx, order, args) => ({
-        price: qualifiesForFreeDelivery(order, args.minimumOrderValueForFreeDelivery) ? 0 : args.fee,
+    init(injector: Injector) {
+        cartRewards = injector.get(CartRewardsService);
+    },
+    calculate: async (ctx, order, args) => ({
+        price: await cartRewards.freeDeliveryEligible(ctx, order) ? 0 : args.fee,
         priceIncludesTax: false,
         taxRate: 0,
         metadata: { deliveryType: 'manual' },
@@ -187,15 +168,15 @@ export const shiprocketCalculator = new ShippingCalculator({
     description: [
         {
             languageCode: LanguageCode.en,
-            value: 'Lowest available Shiprocket courier rate',
+            value: 'Lowest available Shiprocket courier rate. Free delivery is managed in Marketing > Cart Rewards.',
         },
     ],
-    args: freeDeliveryArgs,
+    args: {},
     init(injector: Injector) {
         shiprocketService = injector.get(ShiprocketService);
         entityHydrator = injector.get(EntityHydrator);
     },
-    calculate: async (ctx, order, args) => {
+    calculate: async (ctx, order) => {
         const pincode = order.shippingAddress?.postalCode;
         const weightKg = await getWeightKg(ctx, order);
 
@@ -216,7 +197,7 @@ export const shiprocketCalculator = new ShippingCalculator({
         }
 
         return {
-            price: qualifiesForFreeDelivery(order, args.minimumOrderValueForFreeDelivery)
+            price: await cartRewards.freeDeliveryEligible(ctx, order)
                 ? 0
                 : Math.round(cheapest.rate * 100),
             priceIncludesTax: false,
@@ -224,6 +205,7 @@ export const shiprocketCalculator = new ShippingCalculator({
             metadata: {
                 deliveryType: 'shiprocket',
                 courierId: cheapest.courierId,
+                courierRate: cheapest.rate,
                 courierName: cheapest.courierName,
                 estimatedDelivery: cheapest.estimatedDelivery,
             },

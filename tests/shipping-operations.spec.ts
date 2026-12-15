@@ -1,86 +1,78 @@
-import { strict as assert } from 'node:assert';
+import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { AdjustmentType, EntityHydrator, Order, OrderLine, RequestContext, ShippingMethod } from '@vendure/core';
+import { CurrencyCode, EntityHydrator, Order, OrderLine, RequestContext, ShippingMethod } from '@vendure/core';
+import { CartRewardsService } from '../src/plugins/cart-rewards/cart-rewards.service';
+import { defaultRewards } from '../src/plugins/cart-rewards/cart-rewards.types';
+import { DeliverablePincodeService } from '../src/plugins/delivery-pincode/services/deliverable-pincode.service';
 import { ShiprocketService } from '../src/plugins/delivery-pincode/services/shiprocket.service';
-import { manualDeliveryCalculator, shiprocketCalculator } from '../src/shipping/shipping-operations';
+import {
+    manualDeliveryCalculator, manualDeliveryChecker, shiprocketCalculator, shiprocketChecker,
+} from '../src/shipping/shipping-operations';
 
 const ctx = RequestContext.empty();
 const method = new ShippingMethod();
 const manualFee = { name: 'fee', value: '10000' };
-const minimum = (value: number) => ({ name: 'minimumOrderValueForFreeDelivery', value: String(value) });
 
-function orderWithLine(netPrice: number, orderDiscount = 0) {
+function orderWithSubtotal(listPrice: number, postalCode = '380001') {
     return new Order({
-        shippingAddress: { postalCode: '380001' },
-        subTotalWithTax: 90_000,
-        shippingWithTax: 10_000,
+        currencyCode: CurrencyCode.INR,
+        shippingAddress: { postalCode },
+        shippingWithTax: 10000,
         lines: [new OrderLine({
-            listPrice: netPrice,
-            listPriceIncludesTax: false,
-            quantity: 1,
-            orderPlacedQuantity: 1,
-            taxLines: [{ description: 'GST', taxRate: 25 }],
-            adjustments: [{
-                adjustmentSource: 'test-promotion', description: 'Order discount',
-                type: AdjustmentType.DISTRIBUTED_ORDER_PROMOTION, amount: -orderDiscount,
-            }],
+            listPrice, listPriceIncludesTax: true, quantity: 1,
+            orderPlacedQuantity: 1, taxLines: [], adjustments: [],
         })],
     });
 }
 
-test('both calculators expose an editable currency threshold with a 50000 paise default', () => {
-    for (const calculator of [manualDeliveryCalculator, shiprocketCalculator]) {
-        const arg = calculator.args.minimumOrderValueForFreeDelivery;
-        assert.equal(arg.type, 'int');
-        assert.equal(arg.ui?.component, 'currency-form-input');
-        assert.equal(arg.label?.[0]?.value, 'Minimum order value for free delivery');
-        assert.equal(arg.defaultValue, 50_000);
-    }
-});
-
-test('existing Manual Delivery configuration uses the default and excludes shipping from the threshold', async () => {
-    const discounted = orderWithLine(42_000, 2_001);
-    assert.equal(discounted.lines[0].proratedLinePriceWithTax, 49_999);
-    assert.equal((await manualDeliveryCalculator.calculate(ctx, discounted, [manualFee], method))?.price, 10_000);
-    assert.equal((await manualDeliveryCalculator.calculate(ctx, orderWithLine(42_000, 2_000), [manualFee], method))?.price, 0);
-});
-
-test('Manual Delivery uses the saved threshold and fee in minor units', async () => {
-    const order = orderWithLine(40_000);
-    assert.equal((await manualDeliveryCalculator.calculate(ctx, order, [manualFee, minimum(50_001)], method))?.price, 10_000);
-    assert.equal((await manualDeliveryCalculator.calculate(ctx, order, [manualFee, minimum(49_999)], method))?.price, 0);
-    assert.equal((await manualDeliveryCalculator.calculate(ctx, order, [manualFee, minimum(0)], method))?.price, 0);
-});
-
-test('Shiprocket charges the quoted rate below the threshold and preserves courier metadata at zero shipping', async () => {
-    const quote = { courierId: 9, courierName: 'Mock courier', rate: 85.42, estimatedDelivery: 'Tomorrow' };
-    const pincodeChecks: string[] = [];
+test('shipping calculators use centralized eligibility and preserve rate and serviceability', async () => {
+    const settings = structuredClone(defaultRewards);
+    const rewardService = new CartRewardsService(null as never, null as never, null as never);
+    rewardService.get = async () => ({ settings, promotionId: null });
+    const courier = { courierId: 9, courierName: 'Mock courier', rate: 85.42, estimatedDelivery: 'Tomorrow' };
+    let quoted = 0;
     let courierAvailable = true;
     const dependencies = new Map<unknown, unknown>([
-        [EntityHydrator, { hydrate: async () => undefined }],
-        [ShiprocketService, {
-            getCourierOptions: async ({ deliveryPincode, weightKg, cod }: {
-                deliveryPincode: string; weightKg: number; cod: boolean;
-            }) => {
-                pincodeChecks.push(deliveryPincode);
-                assert.ok(weightKg > 0);
-                assert.equal(cod, false);
-                return courierAvailable ? [quote] : [];
-            },
+        [CartRewardsService, rewardService],
+        [DeliverablePincodeService, {
+            isValidIndianPincode: async (pin: string) => pin !== 'invalid',
+            isManualDeliveryPincode: async (_ctx: RequestContext, pin: string) => pin === '380001',
         }],
+        [EntityHydrator, { hydrate: async () => undefined }],
+        [ShiprocketService, { getCourierOptions: async () => {
+            quoted++;
+            return courierAvailable ? [courier] : [];
+        } }],
     ]);
-    await shiprocketCalculator.init({ get: (type: unknown) => dependencies.get(type) } as never);
+    const injector = { get: (type: unknown) => dependencies.get(type) } as never;
+    await manualDeliveryChecker.init(injector);
+    await shiprocketChecker.init(injector);
+    await manualDeliveryCalculator.init(injector);
+    await shiprocketCalculator.init(injector);
+    assert.ok(!('minimumOrderValueForFreeDelivery' in manualDeliveryCalculator.args));
+    assert.ok(!('minimumOrderValueForFreeDelivery' in shiprocketCalculator.args));
+    for (const [subtotal, fee] of [[49900, 10000], [50000, 0], [50100, 0], [170000, 0]]) {
+        const order = orderWithSubtotal(subtotal);
+        // Persisted legacy values are ignored.
+        const args = [manualFee, { name: 'minimumOrderValueForFreeDelivery', value: '1' }];
+        assert.equal((await manualDeliveryCalculator.calculate(ctx, order, args, method))?.price, fee);
+        const delivery = await shiprocketCalculator.calculate(ctx, order, [], method);
+        assert.equal(delivery?.price, fee ? 8542 : 0);
+        assert.deepEqual(delivery?.metadata, {
+            deliveryType: 'shiprocket', courierId: 9, courierRate: 85.42, courierName: 'Mock courier', estimatedDelivery: 'Tomorrow',
+        });
+    }
+    settings.freeDelivery.minimum = 99900;
+    assert.equal((await manualDeliveryCalculator.calculate(ctx, orderWithSubtotal(50000), [manualFee], method))?.price, 10000);
+    settings.freeDelivery.enabled = false;
+    const high = orderWithSubtotal(170000);
+    assert.equal((await manualDeliveryCalculator.calculate(ctx, high, [{ name: 'fee', value: '7000' }], method))?.price, 7000);
+    assert.equal((await shiprocketCalculator.calculate(ctx, high, [], method))?.price, 8542);
 
-    const paid = await shiprocketCalculator.calculate(ctx, orderWithLine(39_999), [], method);
-    const free = await shiprocketCalculator.calculate(ctx, orderWithLine(40_000), [], method);
-    const overridden = await shiprocketCalculator.calculate(ctx, orderWithLine(40_000), [minimum(50_001)], method);
-    assert.equal(paid?.price, 8_542);
-    assert.equal(free?.price, 0);
-    assert.equal(overridden?.price, 8_542);
-    assert.deepEqual(free?.metadata, {
-        deliveryType: 'shiprocket', courierId: 9, courierName: 'Mock courier', estimatedDelivery: 'Tomorrow',
-    });
+    assert.equal(await manualDeliveryChecker.check(ctx, orderWithSubtotal(170000, 'invalid'), [], method), false);
+    assert.equal(await shiprocketChecker.check(ctx, orderWithSubtotal(170000, 'invalid'), [], method), false);
+    assert.equal(quoted, 5);
     courierAvailable = false;
-    await assert.rejects(async () => shiprocketCalculator.calculate(ctx, orderWithLine(50_000), [], method), /No Shiprocket courier/);
-    assert.deepEqual(pincodeChecks, ['380001', '380001', '380001', '380001']);
+    assert.equal(await shiprocketChecker.check(ctx, orderWithSubtotal(170000, '400001'), [], method), false);
+    await assert.rejects(async () => shiprocketCalculator.calculate(ctx, high, [], method), /No Shiprocket courier/);
 });
