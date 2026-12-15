@@ -51,6 +51,7 @@ import {
   googleVerificationEmailHandler,
   manualVerificationEmailHandler,
 } from './plugins/customer-registration/registration-email';
+import { WishlistPlugin } from './plugins/wishlist/wishlist.plugin';
 import { InvoicePlugin } from './plugins/invoice/invoice.plugin';
 import { invoiceEmailHandler } from './plugins/invoice/invoice-email.handler';
 // TLS for hosted databases. Supabase and similar use their own certificate
@@ -638,6 +639,7 @@ export const config: VendureConfig = {
     ProductReviewPlugin,
     DeliveryPincodePlugin,
     InvoicePlugin,
+    WishlistPlugin,
     GoogleAuthPlugin.init({
         googleClientId: process.env.GOOGLE_CLIENT_ID ?? '',
     }),
