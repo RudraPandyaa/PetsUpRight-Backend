@@ -10,6 +10,7 @@ static/email/test-emails
 .production
 
 backups/
+/db-backup/
 *.backup
 # Product import logs (runtime data)
 import-logs/

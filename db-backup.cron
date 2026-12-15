@@ -1,0 +1,3 @@
+# Replace /absolute/path/to/PetsUpRight-Backend with the deployed checkout path.
+# Install with crontab -e on the host that will store the backups.
+0 */6 * * * cd "/absolute/path/to/PetsUpRight-Backend" && node scripts/db-backup.mjs
