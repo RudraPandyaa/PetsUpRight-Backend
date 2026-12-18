@@ -1,5 +1,6 @@
 ﻿import { api, Button, Input, Page, PageActionBar, PageActionBarRight, PageBlock, PageLayout, PageTitle,
-    Switch, toast, useBlocker, useChannel, usePermissions, defineDashboardExtension } from '@vendure/dashboard';
+    Switch, Tabs, TabsContent, TabsList, TabsTrigger, toast, useBlocker, useChannel, usePermissions,
+    defineDashboardExtension } from '@vendure/dashboard';
 import { useEffect, useState } from 'react';
 import { graphql } from '@/gql';
 import type { ResultOf } from 'gql.tada';
@@ -8,6 +9,7 @@ const query = graphql(`
     query CartRewardSettingsPage {
         cartRewardSettings {
             freeDelivery { enabled minimum label message }
+            deliveryFees { manual partner }
             savings { enabled minimum savings label message }
         }
     }
@@ -16,6 +18,7 @@ const mutation = graphql(`
     mutation SaveCartRewardSettings($input: UpdateCartRewardSettingsInput!) {
         updateCartRewardSettings(input: $input) {
             freeDelivery { enabled minimum label message }
+            deliveryFees { manual partner }
             savings { enabled minimum savings label message }
         }
     }
@@ -27,15 +30,75 @@ const formatMoney = (minor: number) => new Intl.NumberFormat('en-IN', {
     style: 'currency', currency: 'INR', maximumFractionDigits: minor % 100 ? 2 : 0,
 }).format(minor / 100);
 
-function RewardFields({ reward, onChange, savings, readOnly }: {
+type DeliveryKind = keyof RewardConfig['deliveryFees'];
+const deliveryTabs: { kind: DeliveryKind; title: string; help: string }[] = [
+    { kind: 'manual', title: 'Manual delivery', help: 'Orders delivered by your own team (manual delivery pincodes).' },
+    { kind: 'partner', title: 'Delivery partner delivery', help: 'Orders shipped through Shiprocket.' },
+];
+
+function FreeDeliveryFields({ config, onChange, readOnly }: {
+    config: RewardConfig; onChange: (patch: Partial<RewardConfig>) => void; readOnly: boolean;
+}) {
+    const free = config.freeDelivery;
+    return (
+        <div className="space-y-4">
+        <label className="flex items-center gap-2">
+            <Switch checked={free.enabled} disabled={readOnly}
+                onCheckedChange={enabled => onChange({ freeDelivery: { ...free, enabled } })} />
+            Free delivery {free.enabled ? 'enabled' : 'disabled'}
+            <span className="text-sm text-muted-foreground">(applies to both Manual and Delivery partner delivery)</span>
+        </label>
+        <Tabs defaultValue="manual">
+            <TabsList>
+                {deliveryTabs.map(tab => <TabsTrigger key={tab.kind} value={tab.kind}>{tab.title}</TabsTrigger>)}
+            </TabsList>
+            {deliveryTabs.map(tab => <TabsContent key={tab.kind} value={tab.kind} className="space-y-4 pt-4">
+                <p className="text-sm text-muted-foreground">{tab.help}</p>
+                {free.enabled
+                    ? <>
+                        <RewardFields reward={free} readOnly={readOnly} hideSwitch
+                            onChange={patch => onChange({ freeDelivery: { ...free, ...patch } })} />
+                        <p className="text-sm text-muted-foreground">
+                            Free delivery settings are shared by Manual delivery and Delivery partner delivery.
+                            Below the minimum, the usual delivery charge applies.
+                        </p>
+                    </>
+                    : <fieldset disabled={readOnly} className="grid gap-4 sm:grid-cols-2">
+                        <label className="grid gap-1 text-sm">
+                            Delivery fee (₹)
+                            <Input type="number" min="0" step="0.01" value={config.deliveryFees[tab.kind] / 100}
+                                onChange={event => onChange({ deliveryFees: {
+                                    ...config.deliveryFees,
+                                    [tab.kind]: Math.max(0, Math.round(Number(event.target.value) * 100)),
+                                } })} />
+                        </label>
+                        <p className="text-sm text-muted-foreground sm:col-span-2">
+                            Free delivery is off, so every {tab.title.toLowerCase()} order is charged this fee in the cart.
+                            Enter 0 to deliver for free.
+                        </p>
+                    </fieldset>}
+            </TabsContent>)}
+        </Tabs>
+        </div>
+    );
+}
+
+function EnabledSwitch({ enabled, onChange, readOnly }: { enabled: boolean; onChange: (enabled: boolean) => void; readOnly: boolean }) {
+    return (
+        <label className="flex items-center gap-2 sm:col-span-2">
+            <Switch checked={enabled} onCheckedChange={onChange} disabled={readOnly} />
+            Enabled
+        </label>
+    );
+}
+
+function RewardFields({ reward, onChange, savings, readOnly, hideSwitch }: {
     reward: Omit<Reward, 'savings'>; onChange: (patch: Partial<Reward>) => void; savings?: number; readOnly: boolean;
+    hideSwitch?: boolean;
 }) {
     return (
         <fieldset disabled={readOnly} className="grid gap-4 sm:grid-cols-2">
-            <label className="flex items-center gap-2 sm:col-span-2">
-                <Switch checked={reward.enabled} onCheckedChange={enabled => onChange({ enabled })} disabled={readOnly} />
-                Enabled
-            </label>
+            {!hideSwitch && <EnabledSwitch enabled={reward.enabled} readOnly={readOnly} onChange={enabled => onChange({ enabled })} />}
             <label className="grid gap-1 text-sm">
                 Minimum order value (₹)
                 <Input type="number" min="0" step="0.01" value={reward.minimum / 100}
@@ -124,8 +187,8 @@ function RewardsEditor({ readOnly }: { readOnly: boolean }) {
                 {!baseline && !error && <PageBlock column="main">Loading cart rewards…</PageBlock>}
                 {draft && <>
                     <PageBlock column="main" title="Free Delivery">
-                        <RewardFields reward={draft.freeDelivery} readOnly={readOnly || saving}
-                            onChange={patch => setDraft(current => current && ({ ...current, freeDelivery: { ...current.freeDelivery, ...patch } }))} />
+                        <FreeDeliveryFields config={draft} readOnly={readOnly || saving}
+                            onChange={patch => setDraft(current => current && ({ ...current, ...patch }))} />
                     </PageBlock>
                     <PageBlock column="main" title="Savings Milestones">
                         <div className="space-y-6">
@@ -152,6 +215,11 @@ function RewardsEditor({ readOnly }: { readOnly: boolean }) {
                                 {sample >= reward.minimum && <span> · {reward.message || 'Unlocked'}</span>}
                             </li>)}
                         </ul>
+                        {!draft.freeDelivery.enabled && <ul className="mt-4 space-y-1 border-t pt-4 text-sm">
+                            {deliveryTabs.map(tab => <li key={tab.kind}>
+                                {tab.title}: {draft.deliveryFees[tab.kind] ? formatMoney(draft.deliveryFees[tab.kind]) : 'FREE'}
+                            </li>)}
+                        </ul>}
                     </PageBlock>
                 </>}
             </PageLayout>

@@ -142,7 +142,7 @@ export const manualDeliveryCalculator = new ShippingCalculator({
         cartRewards = injector.get(CartRewardsService);
     },
     calculate: async (ctx, order, args) => ({
-        price: await cartRewards.freeDeliveryEligible(ctx, order) ? 0 : args.fee,
+        price: await cartRewards.deliveryCharge(ctx, order, 'manual', args.fee),
         priceIncludesTax: false,
         taxRate: 0,
         metadata: { deliveryType: 'manual' },
@@ -183,9 +183,8 @@ export const shiprocketCalculator = new ShippingCalculator({
         }
 
         return {
-            price: await cartRewards.freeDeliveryEligible(ctx, order)
-                ? 0
-                : Math.round(cheapest.rate * 100),
+            // The courier is still quoted so the shipment gets one booked.
+            price: await cartRewards.deliveryCharge(ctx, order, 'partner', Math.round(cheapest.rate * 100)),
             priceIncludesTax: false,
             taxRate: 0,
             metadata: {

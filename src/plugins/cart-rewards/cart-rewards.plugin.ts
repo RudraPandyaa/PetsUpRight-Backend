@@ -13,13 +13,18 @@ import { RewardConfig, enabledSavings } from './cart-rewards.types';
 const common = gql`
     type CartFreeDelivery { enabled: Boolean!, minimum: Int!, label: String!, message: String! }
     type CartSavingsMilestone { enabled: Boolean!, minimum: Int!, savings: Int!, label: String!, message: String! }
-    type CartRewardsConfiguration { freeDelivery: CartFreeDelivery!, savings: [CartSavingsMilestone!]! }
+    "Flat delivery fees in paise, charged while free delivery is switched off."
+    type CartDeliveryFees { manual: Int!, partner: Int! }
+    type CartRewardsConfiguration { freeDelivery: CartFreeDelivery!, deliveryFees: CartDeliveryFees!, savings: [CartSavingsMilestone!]! }
 `;
 const adminSchema = gql`
     ${common}
     input CartFreeDeliveryInput { enabled: Boolean!, minimum: Int!, label: String!, message: String! }
     input CartSavingsMilestoneInput { enabled: Boolean!, minimum: Int!, savings: Int!, label: String!, message: String! }
-    input UpdateCartRewardSettingsInput { freeDelivery: CartFreeDeliveryInput!, savings: [CartSavingsMilestoneInput!]! }
+    input CartDeliveryFeesInput { manual: Int!, partner: Int! }
+    input UpdateCartRewardSettingsInput {
+        freeDelivery: CartFreeDeliveryInput!, deliveryFees: CartDeliveryFeesInput!, savings: [CartSavingsMilestoneInput!]!
+    }
     extend type Query { cartRewardSettings: CartRewardsConfiguration! }
     extend type Mutation { updateCartRewardSettings(input: UpdateCartRewardSettingsInput!): CartRewardsConfiguration! }
 `;

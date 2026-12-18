@@ -4,7 +4,7 @@ import {
     RequestContextCacheService, TransactionalConnection, UserInputError, prorate,
 } from '@vendure/core';
 import { CartRewardSettings } from './cart-reward-settings.entity';
-import { RewardConfig, defaultRewards, enabledSavings, validateRewards } from './cart-rewards.types';
+import { DeliveryKind, RewardConfig, defaultRewards, enabledSavings, normalizeRewards, validateRewards } from './cart-rewards.types';
 
 export const rewardActionCode = 'petsupright-cart-rewards';
 export const rewardConditionCode = 'petsupright-cart-rewards-channel';
@@ -66,7 +66,7 @@ export class CartRewardsService {
         const row = await this.cache.get(ctx, `cart-rewards:${ctx.channelId}`, () =>
             this.connection.getRepository(ctx, CartRewardSettings).findOneBy({ channelId: ctx.channelId }),
         );
-        return { settings: row?.settings ?? defaultRewards, promotionId: row?.promotionId ?? null };
+        return { settings: normalizeRewards(row?.settings ?? defaultRewards), promotionId: row?.promotionId ?? null };
     }
 
     async provision(ctx: RequestContext, settings?: RewardConfig) {
@@ -102,7 +102,7 @@ export class CartRewardsService {
             }
             if (settings) row.settings = settings;
             if (settings || !existing) await repo.save(row);
-            return row.settings;
+            return normalizeRewards(row.settings);
         });
     }
 
@@ -110,6 +110,18 @@ export class CartRewardsService {
         if (order.currencyCode !== CurrencyCode.INR) return false;
         const { settings, promotionId } = await this.get(ctx);
         return settings.freeDelivery.enabled && merchandiseSubtotal(order, this.source(promotionId)) >= settings.freeDelivery.minimum;
+    }
+
+    /**
+     * Delivery price for a shipping calculator. Free delivery on: free above the
+     * minimum, otherwise the method's own price. Free delivery off: the flat fee
+     * set for this delivery type in Cart Rewards.
+     */
+    async deliveryCharge(ctx: RequestContext, order: Order, kind: DeliveryKind, standardPrice: number) {
+        if (order.currencyCode !== CurrencyCode.INR) return standardPrice;
+        const { settings } = await this.get(ctx);
+        if (!settings.freeDelivery.enabled) return settings.deliveryFees[kind];
+        return await this.freeDeliveryEligible(ctx, order) ? 0 : standardPrice;
     }
 
     source(id: CartRewardSettings['promotionId']): string | undefined {
@@ -121,6 +133,7 @@ export class CartRewardsService {
         const inr = ctx.currencyCode === CurrencyCode.INR;
         return {
             freeDelivery: { ...settings.freeDelivery, enabled: inr && settings.freeDelivery.enabled, label: settings.freeDelivery.label.trim() || 'FREE DELIVERY' },
+            deliveryFees: settings.deliveryFees,
             savings: inr ? enabledSavings(settings).map(reward => ({
                 ...reward,
                 label: reward.label.trim() || `SAVE ${new Intl.NumberFormat('en-IN', {

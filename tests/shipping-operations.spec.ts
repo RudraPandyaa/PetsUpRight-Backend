@@ -21,6 +21,7 @@ function orderWithSubtotal(listPrice: number, postalCode = '380001') {
         lines: [new OrderLine({
             listPrice, listPriceIncludesTax: true, quantity: 1,
             orderPlacedQuantity: 1, taxLines: [], adjustments: [],
+            productVariant: { name: 'Fixture', customFields: { shippingWeightGrams: 1000 } } as never,
         })],
     });
 }
@@ -64,14 +65,19 @@ test('shipping calculators use centralized eligibility and preserve rate and ser
     }
     settings.freeDelivery.minimum = 99900;
     assert.equal((await manualDeliveryCalculator.calculate(ctx, orderWithSubtotal(50000), [manualFee], method))?.price, 10000);
+    // Free delivery off: each delivery type charges its own Cart Rewards fee, at any cart value.
     settings.freeDelivery.enabled = false;
+    settings.deliveryFees = { manual: 4000, partner: 9900 };
     const high = orderWithSubtotal(170000);
-    assert.equal((await manualDeliveryCalculator.calculate(ctx, high, [{ name: 'fee', value: '7000' }], method))?.price, 7000);
-    assert.equal((await shiprocketCalculator.calculate(ctx, high, [], method))?.price, 8542);
+    assert.equal((await manualDeliveryCalculator.calculate(ctx, high, [{ name: 'fee', value: '7000' }], method))?.price, 4000);
+    assert.equal((await shiprocketCalculator.calculate(ctx, high, [], method))?.price, 9900);
+    assert.equal((await manualDeliveryCalculator.calculate(ctx, orderWithSubtotal(100), [manualFee], method))?.price, 4000);
+    settings.deliveryFees = { manual: 0, partner: 0 };
+    assert.equal((await shiprocketCalculator.calculate(ctx, high, [], method))?.price, 0);
 
     assert.equal(await manualDeliveryChecker.check(ctx, orderWithSubtotal(170000, 'invalid'), [], method), false);
     assert.equal(await shiprocketChecker.check(ctx, orderWithSubtotal(170000, 'invalid'), [], method), false);
-    assert.equal(quoted, 5);
+    assert.equal(quoted, 6);
     courierAvailable = false;
     assert.equal(await shiprocketChecker.check(ctx, orderWithSubtotal(170000, '400001'), [], method), false);
     await assert.rejects(async () => shiprocketCalculator.calculate(ctx, high, [], method), /No Shiprocket courier/);
