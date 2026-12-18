@@ -154,14 +154,19 @@ const rewardAction = new PromotionOrderAction({
     },
 });
 
+
 const refreshBeforePayment: OrderProcess<never> = {
-    init(injector) { orders = injector.get(OrderService); },
+    init(injector) {
+        orders = injector.get(OrderService);
+    },
+
     async onTransitionStart(from, to, { ctx, order }) {
         if (from === 'AddingItems' && to === 'ArrangingPayment' && order.active) {
-            Object.assign(order, await orders.applyPriceAdjustments(ctx, order));
+            await orders.applyPriceAdjustments(ctx, order);
         }
     },
 };
+
 
 @VendurePlugin({
     imports: [PluginCommonModule],
