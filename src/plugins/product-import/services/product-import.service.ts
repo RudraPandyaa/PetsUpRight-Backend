@@ -30,6 +30,10 @@ import type {
 import { SpreadsheetParserService } from './spreadsheet-parser.service';
 import { ImportProfiler } from './import-profiler';
 import {
+    gramsFromSizeLabel,
+    gramsFromWeightAndUnit,
+} from '../../../shipping/shipping-weight';
+import {
     createTaskQueue,
     forEachWithConcurrency,
 } from './async-pool';
@@ -52,6 +56,28 @@ type Result = {
 
 // A row of an existing product that could not be applied to it
 type RowProblem = { row: OPNImportRow; problem: string };
+
+/**
+ * Shipping weight of a sheet row in grams, from the first of: "Shipping
+ * Weight (g)", "Gms", Weight + Unit (3 kg, 400 g, 500 ml) or the size name
+ * ("12 x 85g"). Undefined when the row says nothing about weight.
+ */
+export function rowShippingWeightGrams(row: Pick<
+    OPNImportRow,
+    'shippingWeightGrams' | 'weightInGrams' | 'weightOrCount' | 'unit' | 'optionValue'
+>): number | undefined {
+    const positive = (value: number | null | undefined) =>
+        value != null && Number.isFinite(value) && value > 0
+            ? Math.round(value)
+            : undefined;
+
+    return (
+        positive(row.shippingWeightGrams) ??
+        positive(row.weightInGrams) ??
+        gramsFromWeightAndUnit(row.weightOrCount, row.unit) ??
+        gramsFromSizeLabel(row.optionValue)
+    );
+}
 
 const normalize = (value: string): string =>
     value.trim().toLowerCase();
@@ -355,6 +381,27 @@ export class ProductImportService {
 
             rowsRead = validation.rowsRead;
             issues.push(...validation.issues);
+
+            // Imported, but cannot be ordered until a weight is filled in
+            for (const row of validation.rows) {
+                if (rowShippingWeightGrams(row) !== undefined) continue;
+
+                const problem =
+                    'No weight in the sheet (Shipping Weight (g), Gms, or Weight + Unit). ' +
+                    'Imported, but cannot be ordered until a shipping weight is set, ' +
+                    'unless it already has one in the dashboard.';
+
+                issues.push({
+                    row: row.rowNumber,
+                    message: `[${row.sheetName}] ${row.productName}: ${problem}`,
+                    kind: 'weight-missing',
+                    sheetName: row.sheetName,
+                    rows: [row.rowNumber],
+                    productName: row.productName,
+                    cells: sourceCells(row, ['shippingWeightGrams', 'weightInGrams', 'weightOrCount', 'unit']),
+                    problem,
+                });
+            }
 
             const existingProducts =
                 await this.findExistingProducts(
@@ -888,32 +935,20 @@ export class ProductImportService {
         };
     }
 
-    private defaultShippingWeightGrams(): number {
-        const raw = process.env.SHIPROCKET_DEFAULT_WEIGHT_GRAMS?.trim();
-        const grams = raw ? Number(raw) : 500;
-
-        if (!Number.isFinite(grams) || grams <= 0) {
-            throw new Error(
-                'SHIPROCKET_DEFAULT_WEIGHT_GRAMS must be a positive number.',
-            );
-        }
-
-        return grams;
-    }
-
     private variantCustomFields(
         row: OPNImportRow,
         existingShippingWeightGrams?: number | null,
     ) {
-        const rowWeight = row.shippingWeightGrams;
         const currentWeight = Number(existingShippingWeightGrams);
 
+        // From the sheet if it says anything about weight, else the weight
+        // the variant already has. Never a guess: a variant with no weight
+        // stays without one and cannot be ordered until it is filled in.
         const shippingWeightGrams =
-            rowWeight != null && Number.isFinite(rowWeight) && rowWeight > 0
-                ? rowWeight
-                : Number.isFinite(currentWeight) && currentWeight > 0
+            rowShippingWeightGrams(row) ??
+            (Number.isFinite(currentWeight) && currentWeight > 0
                 ? currentWeight
-                : this.defaultShippingWeightGrams();
+                : undefined);
 
         return {
             itemCode: row.itemCode || undefined,

@@ -345,7 +345,8 @@ export const config: VendureConfig = {
         },
         {
             name: 'shippingWeightGrams',
-            defaultValue: Number(process.env.SHIPROCKET_DEFAULT_WEIGHT_GRAMS ?? 500),
+            // No default: a guessed 500 g sent heavy bags to Shiprocket under-declared.
+            // When empty, the variant's "Weight in grams" is used instead.
             type: 'int',
             nullable: true,
             label: [
@@ -357,7 +358,7 @@ export const config: VendureConfig = {
             description: [
                 {
                     languageCode: LanguageCode.en,
-                    value: 'Packed weight of one variant in grams, used for courier rates.',
+                    value: 'Packed weight of one variant in grams, including packaging; sent to Shiprocket. Leave empty to use "Weight in grams".',
                 },
             ],
             ui: {

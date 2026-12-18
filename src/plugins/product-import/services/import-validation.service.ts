@@ -13,7 +13,9 @@ export type ImportIssueKind =
     | 'row-skipped'
     | 'product-skipped'
     | 'product-failed'
-    | 'image-failed';
+    | 'image-failed'
+    // Imported, but has no weight, so it cannot be ordered yet
+    | 'weight-missing';
 
 export type ImportIssue = {
     row: number;

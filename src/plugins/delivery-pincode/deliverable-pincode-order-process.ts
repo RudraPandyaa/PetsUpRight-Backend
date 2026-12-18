@@ -10,6 +10,7 @@ import {
     normalizePincode,
 } from './services/deliverable-pincode.service';
 import { ShiprocketService } from './services/shiprocket.service';
+import { MissingShippingWeightError, orderLinesShippingGrams } from '../../shipping/shipping-weight';
 
 let pincodes: DeliverablePincodeService;
 let shiprocket: ShiprocketService;
@@ -64,19 +65,16 @@ export const deliverablePincodeOrderProcess: OrderProcess<OrderState> = {
             return 'Your cart is empty.';
         }
 
-        let totalWeightGrams = 0;
+        // The weight the Shiprocket order will be created with
+        let totalWeightGrams: number;
 
-        for (const line of lines) {
-            const grams = Number(
-                (line.productVariant as any)?.customFields
-                    ?.shippingWeightGrams,
-            );
-
-            if (!Number.isFinite(grams) || grams <= 0) {
-                return `Shipping weight is missing for "${line.productVariant?.name ?? 'a product'}". Please contact support.`;
+        try {
+            totalWeightGrams = orderLinesShippingGrams(lines);
+        } catch (error) {
+            if (error instanceof MissingShippingWeightError) {
+                return `Shipping weight is missing for ${error.variantNames.map(name => `"${name}"`).join(', ')}. Please contact support.`;
             }
-
-            totalWeightGrams += grams * line.quantity;
+            throw error;
         }
 
         try {
