@@ -1,3 +1,4 @@
+import { CmsSeoEditor } from '../../seo/dashboard/cms-seo-editor';
 import {
     api,
     Button,
@@ -1296,6 +1297,13 @@ defineDashboardExtension({
                         <PageTitle>{page.title}</PageTitle>
 
                         <PageLayout>
+                            <PageBlock column="main" title="Search Engine Optimization">
+                                <CmsSeoEditor key={page.id} fields={page.customFields} fallbackTitle={page.title}
+                                    save={async customFields => {
+                                        await api.mutate(updateCmsPageMutation, { input: { id: page.id, customFields } });
+                                        await queryClient.invalidateQueries({ queryKey: ['cms-page', id] });
+                                    }} />
+                            </PageBlock>
                             <PageBlock
                                 column="main"
                                 blockId="cms-home-content"

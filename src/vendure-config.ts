@@ -1,3 +1,4 @@
+import { SeoPlugin } from './plugins/seo/seo.plugin';
 import 'dotenv/config';
 import {
   DefaultJobQueuePlugin,
@@ -557,6 +558,7 @@ export const config: VendureConfig = {
   plugins: [
     CustomerRegistrationPlugin,
     CartRewardsPlugin,
+    SeoPlugin,
     GraphiqlPlugin.init(),
     AssetServerPlugin.init({
       route: "assets",
