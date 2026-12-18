@@ -321,6 +321,40 @@ test('uses a fresh reference only after an aged attempt is explicitly confirmed 
     assert.equal(payment.status, 'INITIATED');
 });
 
+test('a changed order total replaces the old attempt once ICICI confirms it expired', async t => {
+    // The attempt was for ₹435; a new address changed delivery so the order is now 12300.
+    const { service, order, rows } = setup([{ amount: 43500 }]);
+    const previous = rows[0].reference;
+    t.mock.method(globalThis, 'fetch', async (_url: URL, init: RequestInit) => {
+        const request = JSON.parse(String(init.body));
+        if (request.transactionType === 'SALE') return Response.json(signed(hosted(request)));
+        assert.equal(request.originalTxnNo, previous);
+        return Response.json(signed({
+            merchantId: options.merchantId, merchantTxnNo: request.merchantTxnNo, originalTxnNo: previous, responseCode: 'P0039',
+        }));
+    });
+    const payment = await service.initiate(ctx, order);
+    assert.equal(rows[0].status, 'EXPIRED');
+    assert.notEqual(payment.merchantTransactionId, previous);
+    assert.equal(rows[1].amount, order.totalWithTax);
+    assert.equal(payment.status, 'INITIATED');
+});
+
+test('a changed order total stays blocked while the old attempt can still be paid', async t => {
+    const { service, order, rows } = setup([{ amount: 43500 }]);
+    const fetch = t.mock.method(globalThis, 'fetch', async (_url: URL, init: RequestInit) => {
+        const request = JSON.parse(String(init.body));
+        assert.equal(request.transactionType, 'STATUS');
+        return Response.json(signed({
+            merchantId: options.merchantId, merchantTxnNo: request.originalTxnNo, responseCode: 'P0030',
+        }));
+    });
+    await assert.rejects(service.initiate(ctx, order), /An unresolved payment already exists for this order/);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].status, 'PENDING');
+    assert.equal(fetch.mock.callCount(), 1);
+});
+
 test('an unbound not-found response does not permit another Sale', async t => {
     const { service, order, rows } = setup([{}]);
     t.mock.method(globalThis, 'fetch', async (_url: URL, init: RequestInit) => {

@@ -77,10 +77,11 @@ export class IciciPaymentService implements OnApplicationBootstrap {
                 if (!this.inScope(existing) || existing.manualReview) {
                     throw new BadRequestException('An earlier payment requires review. Please contact support before trying again.');
                 }
-                if (existing.channelToken !== ctx.channel.token || existing.amount !== amount) {
+                if (existing.channelToken !== ctx.channel.token) {
                     throw new BadRequestException('An unresolved payment already exists for this order');
                 }
-                return { sale: existing, created: false };
+                // The total changed (e.g. a new address changed the delivery fee) after this attempt started.
+                return { sale: existing, created: false, amountChanged: existing.amount !== amount };
             }
             const activeMethods = await this.methods.getActivePaymentMethods(tx);
             const method = activeMethods.find(candidate => candidate.code === ICICI_METHOD && candidate.handler.code === ICICI_METHOD);
@@ -94,10 +95,22 @@ export class IciciPaymentService implements OnApplicationBootstrap {
                     amount, reference: transactionReference(), status: 'CREATED', ...this.scope(),
                 })),
                 created: true,
+                amountChanged: false,
             };
         });
         const { sale } = reservation;
         const repo = this.connection.getRepository(ctx, IciciTransaction);
+        if (reservation.amountChanged) {
+            // Ask ICICI about the old attempt. Once it has failed or expired a new attempt
+            // for the new total can start; while it can still be paid, keep blocking so the
+            // customer is never charged twice.
+            const updated = await this.refresh(ctx, sale).catch(() => sale);
+            if (allowReplacement && ['FAILED', 'EXPIRED'].includes(updated.status)) {
+                this.diagnostic(sale.reference, config.sale, 'SALE', 'amount_changed_attempt_replaced');
+                return this.initiateAttempt(ctx, order, false);
+            }
+            throw new BadRequestException('An unresolved payment already exists for this order');
+        }
         this.diagnostic(sale.reference, config.sale, 'SALE', reservation.created ? 'attempt_created' : 'attempt_reused');
         if (!reservation.created) {
             if (sale.status === 'SUCCESS') return this.result(sale);
