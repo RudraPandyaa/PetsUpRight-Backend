@@ -1,7 +1,8 @@
+import { OnApplicationBootstrap } from '@nestjs/common';
 import { Args, Mutation, Parent, Query, ResolveField, Resolver } from '@nestjs/graphql';
 import {
-    Allow, Ctx, Permission, PluginCommonModule, ProductVariant, RequestContext, ScheduledTask, SettingsStoreScopes,
-    Transaction, VendurePlugin,
+    Allow, Ctx, EventBus, GlobalSettingsEvent, Logger, Permission, PluginCommonModule, ProductVariant, RequestContext, ScheduledTask, SettingsStoreScopes,
+    SearchService, Transaction, VendurePlugin,
 } from '@vendure/core';
 import gql from 'graphql-tag';
 
@@ -177,4 +178,16 @@ const dailyReport = new ScheduledTask({
         return config;
     },
 })
-export class StockManagementPlugin {}
+export class StockManagementPlugin implements OnApplicationBootstrap {
+    constructor(private eventBus: EventBus, private search: SearchService) {}
+
+    onApplicationBootstrap() {
+        // Turning tracking on or off changes every product's "in stock" flag in the
+        // shop's product lists. Rebuild them whichever admin page made the change.
+        this.eventBus.ofType(GlobalSettingsEvent).subscribe(event => {
+            if (event.type !== 'updated' || event.input?.trackInventory === undefined) return;
+            this.search.reindex(event.ctx).catch((error: unknown) =>
+                Logger.error(`Could not rebuild the product lists after a stock tracking change: ${String(error)}`, 'StockManagement'));
+        });
+    }
+}

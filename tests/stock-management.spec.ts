@@ -142,7 +142,7 @@ test('product lists load the stock of all their sizes with one query', async () 
     const globalSettings = { getSettings: async () => ({ trackInventory: true, outOfStockThreshold: 0 }) };
     const settingsStore = { get: async () => undefined };
     const service = new StockManagementService(
-        connection as never, settingsStore as never, globalSettings as never, null as never, null as never, cache as never, null as never,
+        connection as never, settingsStore as never, globalSettings as never, null as never, cache as never, null as never,
     );
     const variant = (id: number, patch = {}) => ({ id, trackInventory: GlobalFlag.INHERIT, useGlobalOutOfStockThreshold: true, ...patch });
     const results = await Promise.all([

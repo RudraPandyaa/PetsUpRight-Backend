@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import {
     EventBus, GlobalSettingsService, ID, Logger, Order, OrderLine, ProductVariant, ProductVariantService,
-    RequestContext, RequestContextCacheService, SearchService, SettingsStoreService, StockLevel, TransactionalConnection,
+    RequestContext, RequestContextCacheService, SettingsStoreService, StockLevel, TransactionalConnection,
     UserInputError,
 } from '@vendure/core';
 import { GlobalFlag } from '@vendure/common/lib/generated-types';
@@ -42,7 +42,6 @@ export class StockManagementService {
         private settingsStore: SettingsStoreService,
         private globalSettings: GlobalSettingsService,
         private variants: ProductVariantService,
-        private search: SearchService,
         private cache: RequestContextCacheService,
         private events: EventBus,
     ) {}
@@ -68,10 +67,6 @@ export class StockManagementService {
         // Over-ordering is never allowed, so the out-of-stock threshold is always 0
         if (global.trackInventory !== trackInventory || global.outOfStockThreshold !== 0) {
             await this.globalSettings.updateSettings(ctx, { trackInventory, outOfStockThreshold: 0 });
-        }
-        if (global.trackInventory !== trackInventory) {
-            // Every product's "in stock" flag in the shop's search changes
-            await this.search.reindex(ctx);
         }
         this.cache.set(ctx, 'stock-settings', settings);
         return { ...settings, trackInventory };
