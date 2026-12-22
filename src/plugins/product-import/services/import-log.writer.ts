@@ -58,6 +58,11 @@ const SECTIONS: Array<{
         title: 'Images that could not be added',
         action: 'Product was imported without this image.',
     },
+    {
+        kind: 'weight-missing',
+        title: 'Rows with no weight (cannot be ordered yet)',
+        action: 'Fill "Shipping Weight (g)" (packed weight in grams) and import again, or set it in the dashboard.',
+    },
 ];
 
 const pad = (value: number): string =>
@@ -158,6 +163,7 @@ function render(log: ImportLog): string {
         `Products skipped (exist):      ${count('product-skipped')}`,
         `Products failed to save:       ${count('product-failed')}`,
         `Images that failed:            ${count('image-failed')}`,
+        `Rows with no weight:           ${count('weight-missing')}`,
         '',
     );
 

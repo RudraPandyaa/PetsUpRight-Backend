@@ -12,6 +12,7 @@ import { DeliverablePincodeService } from '../plugins/delivery-pincode/services/
 import { ShiprocketService } from '../plugins/delivery-pincode/services/shiprocket.service';
 
 import { CartRewardsService } from '../plugins/cart-rewards/cart-rewards.service';
+import { MissingShippingWeightError, orderLinesShippingGrams } from './shipping-weight';
 
 let cartRewards: CartRewardsService;
 let pincodeService: DeliverablePincodeService;
@@ -28,30 +29,15 @@ async function getWeightKg(
 
     if (!order.lines?.length) return undefined;
 
-    const defaultWeightGrams = Number(
-        process.env.SHIPROCKET_DEFAULT_WEIGHT_GRAMS ?? 500,
-    );
-
-    if (!Number.isFinite(defaultWeightGrams) || defaultWeightGrams <= 0) {
-        return undefined;
+    // Same weight the Shiprocket order will use; none when an item has no
+    // weight (checkout then shows which product needs one)
+    try {
+        const totalGrams = orderLinesShippingGrams(order.lines);
+        return totalGrams > 0 ? totalGrams / 1000 : undefined;
+    } catch (error) {
+        if (error instanceof MissingShippingWeightError) return undefined;
+        throw error;
     }
-
-    let totalGrams = 0;
-
-    for (const line of order.lines) {
-        const variantGrams = Number(
-            (line.productVariant as any)?.customFields?.shippingWeightGrams,
-        );
-
-        const grams =
-            Number.isFinite(variantGrams) && variantGrams > 0
-                ? variantGrams
-                : defaultWeightGrams;
-
-        totalGrams += grams * line.quantity;
-    }
-
-    return totalGrams > 0 ? totalGrams / 1000 : undefined;
 }
 
 async function isManualDeliveryOrder(
@@ -156,7 +142,7 @@ export const manualDeliveryCalculator = new ShippingCalculator({
         cartRewards = injector.get(CartRewardsService);
     },
     calculate: async (ctx, order, args) => ({
-        price: await cartRewards.freeDeliveryEligible(ctx, order) ? 0 : args.fee,
+        price: await cartRewards.deliveryCharge(ctx, order, 'manual', args.fee),
         priceIncludesTax: false,
         taxRate: 0,
         metadata: { deliveryType: 'manual' },
@@ -197,9 +183,8 @@ export const shiprocketCalculator = new ShippingCalculator({
         }
 
         return {
-            price: await cartRewards.freeDeliveryEligible(ctx, order)
-                ? 0
-                : Math.round(cheapest.rate * 100),
+            // The courier is still quoted so the shipment gets one booked.
+            price: await cartRewards.deliveryCharge(ctx, order, 'partner', Math.round(cheapest.rate * 100)),
             priceIncludesTax: false,
             taxRate: 0,
             metadata: {

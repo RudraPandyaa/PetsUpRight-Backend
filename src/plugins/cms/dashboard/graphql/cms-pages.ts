@@ -25,6 +25,7 @@ export const cmsPageQuery = graphql(`
             isPublished
             createdAt
             updatedAt
+            customFields { seoTitle seoDescription seoImage seoIndexable }
             sections {
                 id
                 type

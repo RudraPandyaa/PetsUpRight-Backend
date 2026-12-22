@@ -11,6 +11,7 @@ import {
     ShiprocketAdhocOrderPayload,
     ShiprocketService,
 } from './services/shiprocket.service';
+import { orderLinesShippingGrams } from '../../shipping/shipping-weight';
 
 let shiprocketService: ShiprocketService;
 let entityHydrator: EntityHydrator;
@@ -90,26 +91,14 @@ async function buildShiprocketPayload(
     if (!lines.length) {
         throw new Error('Cannot create a Shiprocket shipment for an empty order.');
     }
-    
-    
-    const defaultWeightGrams = positiveNumber(
-        process.env.SHIPROCKET_DEFAULT_WEIGHT_GRAMS,
-        500,
-        'SHIPROCKET_DEFAULT_WEIGHT_GRAMS',
-    );
-    let totalWeightGrams = 0;
+
+    // Real weight of every item; a variant without one stops the shipment
+    // instead of going out under-declared
+    const totalWeightGrams = orderLinesShippingGrams(lines);
 
     const orderItems = lines.map(line => {
         const variant = line.productVariant as any;
         const customFields = variant?.customFields ?? {};
-        const variantWeightGrams = Number(customFields.shippingWeightGrams);
-
-        const grams =
-            Number.isFinite(variantWeightGrams) && variantWeightGrams > 0
-                ? variantWeightGrams
-                : defaultWeightGrams;
-
-        totalWeightGrams += grams * line.quantity;
 
         return {
             name: requiredValue(variant?.name, 'product name'),

@@ -179,8 +179,8 @@ export const TEMPLATE_COLUMNS: TemplateColumn[] = [
         header: 'Shipping Weight (g)',
         need: 'Recommended',
         help:
-            'Actual packed weight of one variant in grams, including its packaging. ' +
-            'Required for Shiprocket delivery.',
+            'Required unless Gms is filled. Actual packed weight of one variant in grams, including its packaging; sent to Shiprocket. ' +
+            'If empty, Gms (or Weight + Unit) is used. A row with no weight at all cannot be ordered.',
         width: 22,
     },
     {
