@@ -12,7 +12,7 @@ import {
     StockRow, SoldLine, buildStockExportWorkbook, buildStockReportWorkbook, parseStockSheet, summarizeStockReport,
 } from './stock-report';
 import {
-    STOCK_SETTINGS_KEY, StockSettings, cleanStockSettings, normalizeStockSettings, previousIstDay, stockInfo,
+    STOCK_SETTINGS_KEY, StockSettings, cleanStockSettings, normalizeStockSettings, previousIstDay, productStockInfo, stockInfo,
     validateStockSettings,
 } from './stock-settings';
 
@@ -82,6 +82,28 @@ export class StockManagementService {
             ? variant.outOfStockThreshold ?? 0
             : global.outOfStockThreshold;
         return stockInfo(settings, true, (await this.batchedStock(ctx, variant.id)) - threshold);
+    }
+
+    /** What product cards show, for up to 200 products at once. */
+    async productStockLabels(ctx: RequestContext, productIds: ID[]) {
+        const ids = [...new Set(productIds.map(String))].slice(0, 200);
+        if (!ids.length) return [];
+        const [settings, global] = await Promise.all([this.settings(ctx), this.globalSettings.getSettings(ctx)]);
+        const variants = await this.connection.getRepository(ctx, ProductVariant).find({
+            where: { productId: In(ids), deletedAt: IsNull(), enabled: true, channels: { id: ctx.channelId } },
+            relations: { stockLevels: true },
+        });
+        const sizes = new Map<string, Array<{ tracked: boolean; available: number }>>();
+        for (const variant of variants) {
+            const threshold = variant.useGlobalOutOfStockThreshold === false
+                ? variant.outOfStockThreshold ?? 0
+                : global.outOfStockThreshold;
+            const onHand = variant.stockLevels.reduce((sum, level) => sum + level.stockOnHand - level.stockAllocated, 0);
+            const list = sizes.get(String(variant.productId)) ?? [];
+            list.push({ tracked: this.isTracked(variant, global.trackInventory), available: onHand - threshold });
+            sizes.set(String(variant.productId), list);
+        }
+        return ids.map(productId => ({ productId, ...productStockInfo(settings, sizes.get(productId) ?? []) }));
     }
 
     /**

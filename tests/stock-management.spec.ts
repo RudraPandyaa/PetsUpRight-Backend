@@ -6,7 +6,7 @@ import {
     StockRow, buildStockExportWorkbook, buildStockReportWorkbook, parseStockSheet, summarizeStockReport,
 } from '../src/plugins/stock-management/stock-report';
 import {
-    defaultStockSettings, normalizeStockSettings, previousIstDay, stockInfo, suggestedReorder, validateStockSettings,
+    defaultStockSettings, normalizeStockSettings, previousIstDay, productStockInfo, stockInfo, suggestedReorder, validateStockSettings,
 } from '../src/plugins/stock-management/stock-settings';
 
 const settings = { ...defaultStockSettings, lowStockThreshold: 10, showCountAtOrBelow: 5 };
@@ -153,4 +153,14 @@ test('product lists load the stock of all their sizes with one query', async () 
     ]);
     assert.deepEqual(results.map(result => result.label), ['Out of stock', 'Only 3 left', null, null]);
     assert.equal(queries, 1);
+});
+
+test('product cards add up all sizes, and show nothing when any size is untracked', () => {
+    const label = (sizes: Array<{ tracked: boolean; available: number }>) => productStockInfo(settings, sizes).label;
+    assert.equal(label([{ tracked: true, available: 0 }, { tracked: true, available: -2 }]), 'Out of stock');
+    assert.equal(label([{ tracked: true, available: 2 }, { tracked: true, available: 1 }]), 'Only 3 left');
+    assert.equal(label([{ tracked: true, available: 4 }, { tracked: true, available: 4 }]), 'Few left, order soon');
+    assert.equal(label([{ tracked: true, available: 0 }, { tracked: false, available: 0 }]), null);
+    assert.equal(label([{ tracked: true, available: 30 }]), null);
+    assert.equal(label([]), null);
 });

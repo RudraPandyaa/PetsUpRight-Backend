@@ -63,7 +63,18 @@ const shopSchema = gql`
         quantityLeft: Int
     }
     extend type ProductVariant { stockInfo: VariantStockInfo! }
-    extend type Query { stockDisplaySettings: StockDisplaySettings! }
+    type ProductStockLabel {
+        productId: ID!
+        "IN_STOCK, LOW_STOCK or OUT_OF_STOCK, for all the product's sizes together"
+        status: String!
+        label: String
+        quantityLeft: Int
+    }
+    extend type Query {
+        stockDisplaySettings: StockDisplaySettings!
+        "Stock labels for product cards (at most 200 products)"
+        productStockLabels(productIds: [ID!]!): [ProductStockLabel!]!
+    }
 `;
 
 const ATTENTION_LIMIT = 500;
@@ -128,6 +139,12 @@ class StockDisplayShopResolver {
             trackInventory: settings.trackInventory,
             hideOutOfStock: settings.trackInventory && settings.outOfStockDisplay === 'HIDE',
         };
+    }
+
+    @Query()
+    @Allow(Permission.Public)
+    productStockLabels(@Ctx() ctx: RequestContext, @Args() args: { productIds: string[] }) {
+        return this.stock.productStockLabels(ctx, args.productIds);
     }
 }
 

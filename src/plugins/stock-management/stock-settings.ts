@@ -95,6 +95,15 @@ export function stockInfo(settings: StockSettings, tracked: boolean, available: 
     return { status: 'IN_STOCK', label: null, quantityLeft: null };
 }
 
+/**
+ * What a product card shows: the product's sizes added together. A product
+ * with any untracked size can always be ordered, so it shows nothing.
+ */
+export function productStockInfo(settings: StockSettings, sizes: Array<{ tracked: boolean; available: number }>): StockInfo {
+    if (!sizes.length || sizes.some(size => !size.tracked)) return stockInfo(settings, false, 0);
+    return stockInfo(settings, true, sizes.reduce((sum, size) => sum + Math.max(0, size.available), 0));
+}
+
 /** The day before `now` in India, as UTC instants [start, end). */
 export function previousIstDay(now: Date): { start: Date; end: Date; label: string } {
     const offset = 330 * 60_000;
