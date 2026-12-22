@@ -243,7 +243,7 @@ export function parseMasterRow(
         optionValue: variant,
 
         price: optionalNumber(text('MRP')) ?? 0,
-        stock: 0,
+        stock: optionalNumber(text('Stock')) ?? undefined,
         active,
 
         weightOrCount: null,

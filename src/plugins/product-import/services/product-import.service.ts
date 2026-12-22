@@ -1059,6 +1059,8 @@ export class ProductImportService {
                 id: variant.id,
                 enabled: row.price > 0 && row.active,
                 price: Math.max(0, Math.round(row.price * 100)),
+                // An empty Stock cell keeps the stock the size has now
+                ...(row.stock !== undefined && { stockOnHand: row.stock }),
                 translations: [
                     {
                         languageCode,
@@ -1147,7 +1149,7 @@ export class ProductImportService {
                     enabled: row.price > 0 && row.active,
                     sku: row.sku,
                     price: Math.max(0, Math.round(row.price * 100)),
-                    stockOnHand: row.stock,
+                    stockOnHand: row.stock ?? 0,
                     optionIds: [option.id],
                     translations: [
                         {
@@ -1353,7 +1355,7 @@ export class ProductImportService {
                         0,
                         Math.round(row.price * 100),
                     ),
-                    stockOnHand: row.stock,
+                    stockOnHand: row.stock ?? 0,
                     optionIds:
                         variantOptionId !==
                         undefined

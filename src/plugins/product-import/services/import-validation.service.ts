@@ -169,6 +169,17 @@ export class ImportValidationService {
             }
 
             if (
+                row.stock !== undefined &&
+                (!Number.isSafeInteger(row.stock) || row.stock < 0)
+            ) {
+                addIssue(
+                    row,
+                    'Stock must be a whole number of 0 or more',
+                    ['stock'],
+                );
+            }
+
+            if (
                 row.gstPercentage !== null &&
                 (
                     row.gstPercentage < 0 ||

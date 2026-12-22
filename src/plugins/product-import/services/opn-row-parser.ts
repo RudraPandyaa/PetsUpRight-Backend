@@ -591,8 +591,8 @@ export function parseOPNRows(
                     getPriceCell(headers)?.value,
                 ) ?? 0,
 
-            // Workbook currently has no stock column.
-            stock: 0,
+            // Empty or no Stock column: undefined, see OPNImportRow.stock
+            stock: optionalNumber(getValue(headers, 'stock')) ?? undefined,
             active: true,
 
             weightOrCount,

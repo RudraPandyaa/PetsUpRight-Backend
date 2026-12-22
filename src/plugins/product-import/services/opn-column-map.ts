@@ -31,6 +31,14 @@ export const OPN_COLUMN_ALIASES = {
         'EAN Code',
     ],
 
+    stock: [
+        'Stock',
+        'Stock Qty',
+        'Stock Quantity',
+        'Stock On Hand',
+        'Inventory',
+    ],
+
     asin: [
         'ASIN',
     ],

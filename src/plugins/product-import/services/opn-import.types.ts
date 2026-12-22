@@ -55,7 +55,9 @@ export type OPNImportRow = {
 
     // Price and stock
     price: number;
-    stock: number;
+    // Units on the shelf; undefined when the sheet leaves it empty (a new
+    // size starts at 0, an existing size keeps its stock)
+    stock?: number;
     // False when the sheet marks the row as not active; such variants are
     // imported but not sold
     active: boolean;

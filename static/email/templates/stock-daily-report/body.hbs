@@ -1,0 +1,44 @@
+{{> header title="Daily inventory report" }}
+
+<mj-section background-color="#f7f5fa" padding="0 16px 20px">
+  <mj-column background-color="#ffffff" border-radius="14px" padding="24px">
+    <mj-text align="center" color="#44476f" font-size="23px" font-weight="700" padding="0 0 4px">
+      Daily inventory report
+    </mj-text>
+    <mj-text align="center" color="#77778a" padding="0 0 12px">
+      Sales of {{day}}
+    </mj-text>
+    <mj-table cellpadding="8px" font-size="13px" color="#44476f">
+      <tr>
+        <td align="center" style="background-color: #f7f5fa;"><strong>ORDERS</strong><br />{{orders}}</td>
+        <td align="center" style="background-color: #f7f5fa;"><strong>UNITS SOLD</strong><br />{{unitsSold}}</td>
+        <td align="center" style="background-color: #f7f5fa;"><strong>SALES</strong><br />{{salesTotal}}</td>
+      </tr>
+    </mj-table>
+    <mj-divider border-color="#eceaf2" padding="12px 0" />
+    {{#if trackingOn}}
+      <mj-table cellpadding="8px" font-size="13px" color="#44476f">
+        <tr>
+          <td align="center" style="background-color: #fdecec;"><strong>OUT OF STOCK</strong><br />{{outOfStock}}</td>
+          <td align="center" style="background-color: #fff6e5;"><strong>LOW STOCK</strong><br />{{lowStock}}</td>
+          <td align="center" style="background-color: #fdecec;"><strong>OVERSOLD</strong><br />{{oversold}}</td>
+        </tr>
+      </mj-table>
+      {{#if oversold}}
+        <mj-text align="center" color="#b42318" padding="10px 0 0">
+          {{oversold}} product(s) have more units ordered than in stock. See the "Needs attention" tab before fulfilling.
+        </mj-text>
+      {{/if}}
+    {{else}}
+      <mj-text align="center" color="#b54708">
+        Stock tracking is off, so stock does not limit orders and the numbers in the sheet may not be current.
+      </mj-text>
+    {{/if}}
+    <mj-text align="center" color="#77778a" font-size="13px" padding="12px 0 0">
+      The attached Excel sheet has the re-order list with suggested quantities, everything sold yesterday,
+      out of stock products and the full stock list.
+    </mj-text>
+  </mj-column>
+</mj-section>
+
+{{> footer }}

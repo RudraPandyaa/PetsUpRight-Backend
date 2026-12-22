@@ -97,7 +97,7 @@ export class IciciPaymentService implements OnApplicationBootstrap {
                 created: true,
                 amountChanged: false,
             };
-        });
+        }); 
         const { sale } = reservation;
         const repo = this.connection.getRepository(ctx, IciciTransaction);
         if (reservation.amountChanged) {

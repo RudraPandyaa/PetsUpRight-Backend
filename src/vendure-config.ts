@@ -56,6 +56,8 @@ import { WishlistPlugin } from './plugins/wishlist/wishlist.plugin';
 import { InvoicePlugin } from './plugins/invoice/invoice.plugin';
 import { invoiceEmailHandler } from './plugins/invoice/invoice-email.handler';
 import { SeoPlugin } from './plugins/seo/seo.plugin';
+import { StockManagementPlugin } from './plugins/stock-management/stock-management.plugin';
+import { stockReportEmailHandler } from './plugins/stock-management/stock-report-email.handler';
 // TLS for hosted databases. Supabase and similar use their own certificate
 // authority: set DATABASE_SSL_CA to it, or DATABASE_SSL_REJECT_UNAUTHORIZED=false.
 const databaseSsl =
@@ -561,6 +563,7 @@ export const config: VendureConfig = {
     CustomerRegistrationPlugin,
     CartRewardsPlugin,
     SeoPlugin,
+    StockManagementPlugin,
     GraphiqlPlugin.init(),
     AssetServerPlugin.init({
       route: "assets",
@@ -590,6 +593,7 @@ export const config: VendureConfig = {
     ...shiprocketAdminEmailHandlers,
     ...orderCancellationEmailHandlers,
     invoiceEmailHandler,
+    stockReportEmailHandler,
     ],
 
       templateLoader: new FileBasedTemplateLoader(

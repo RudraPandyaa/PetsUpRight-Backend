@@ -77,6 +77,15 @@ export const TEMPLATE_COLUMNS: TemplateColumn[] = [
         width: 10,
     },
     {
+        header: 'Stock',
+        need: 'Recommended',
+        help:
+            'Units of this size on the shelf, whole numbers only, e.g. 25. ' +
+            'Empty: a new size starts at 0 and an existing size keeps its stock. ' +
+            'To change only stock, use Catalog › Stock Settings › stock sheet instead.',
+        width: 9,
+    },
+    {
         header: 'L2',
         need: 'Required',
         help:
@@ -286,6 +295,7 @@ const SAMPLE_ROWS: Array<Record<string, string | number>> = [
         'Product Title': 'Pedigree Adult Dry Dog Food Chicken & Vegetables, 3 kg',
         Variant: '3kg',
         MRP: 899,
+        Stock: 25,
         L2: 'Dogs-Food',
         L3: 'Dry Food',
         'Product Images':
@@ -324,6 +334,7 @@ const SAMPLE_ROWS: Array<Record<string, string | number>> = [
         'Product Title': 'Pedigree Adult Dry Dog Food Chicken & Vegetables, 10 kg',
         Variant: '10kg',
         MRP: 2650,
+        Stock: 8,
         L2: 'Dogs-Food',
         L3: 'Dry Food',
         'Product Images':
@@ -356,6 +367,7 @@ const SAMPLE_ROWS: Array<Record<string, string | number>> = [
         'Product Title': 'Example Brand Oatmeal Dog Shampoo, 200 ml',
         Variant: '200ml',
         MRP: 349,
+        Stock: 40,
         L2: 'Dogs-Grooming',
         L3: 'Shampoo',
         'Product Images':
